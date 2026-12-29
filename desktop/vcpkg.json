@@ -1,0 +1,18 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "codelabe",
+  "version-string": "0.1.0",
+  "dependencies": [
+    "libgit2",
+    "tree-sitter",
+    {
+      "name": "sqlite3",
+      "features": ["fts5"]
+    },
+    "sqlitecpp",
+    "efsw",
+    "nlohmann-json",
+    "spdlog",
+    "catch2"
+  ]
+}
