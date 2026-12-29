@@ -97,11 +97,23 @@ MainWindow::MainWindow(
 
     fileEventSub_ = eventBus_.subscribe<core::FileChangedBatchEvent>(
         [this](const core::FileChangedBatchEvent& evt) {
+            if (shuttingDown_.load()) return;
+            bool relevant = false;
+            for (const auto& rel : evt.relPaths) {
+                const std::filesystem::path p(rel);
+                if (isCppOrCmakeFile(p) || p.extension() == ".md") {
+                    relevant = true;
+                    break;
+                }
+            }
+            if (!relevant) return;
+
             QMetaObject::invokeMethod(
                 this,
                 [this, evt]() {
+                    if (shuttingDown_.load()) return;
                     statusBar()->showMessage(
-                        QStringLiteral("检测到 %1 个文件变更，正在增量校验图谱与文档漂移...")
+                        QStringLiteral("检测到 %1 个源码/笔记变更，正在校验图谱与文档漂移...")
                             .arg(evt.relPaths.size()),
                         4000
                     );
@@ -121,10 +133,11 @@ MainWindow::MainWindow(
 
     graphEventSub_ = eventBus_.subscribe<core::GraphUpdatedEvent>(
         [this](const core::GraphUpdatedEvent& evt) {
+            if (shuttingDown_.load()) return;
             QMetaObject::invokeMethod(
                 this,
                 [this, evt]() {
-                    if (evt.projectId == activeProjectId_) {
+                    if (!shuttingDown_.load() && evt.projectId == activeProjectId_) {
                         refreshCurrentProjectViews();
                     }
                 },
@@ -146,10 +159,14 @@ MainWindow::MainWindow(
 }
 
 MainWindow::~MainWindow() {
+    shuttingDown_.store(true);
     eventBus_.unsubscribe<core::FileChangedBatchEvent>(fileEventSub_);
     eventBus_.unsubscribe<core::GraphUpdatedEvent>(graphEventSub_);
     if (fileWatcher_) {
         fileWatcher_->stop();
+    }
+    if (activeScanFuture_.isRunning()) {
+        activeScanFuture_.waitForFinished();
     }
 }
 
@@ -449,9 +466,9 @@ void MainWindow::seedDemoProjectIfEmpty() {
         std::vector<core::SymbolEdge> edges;
         edges.push_back({0, projectId, symbols[0].id, symbols[1].id, "CALLS", "EXTRACTED", "feeds AST", 1.0});
         edges.push_back({0, projectId, symbols[1].id, symbols[2].id, "CALLS", "EXTRACTED", "verifies hash", 1.0});
-        dao_.upsertFileGraph(projectId, file, symbols, edges);
-        symbols = dao_.listSymbols(projectId);
-        auto persistedEdges = dao_.listSymbolEdges(projectId);
+        dao_.replaceProjectEdges(projectId, edges);
+
+        const auto persistedEdges = dao_.listSymbolEdges(projectId);
         engine::ClusterEngine clusterEngine;
         clusterEngine.computeClustersAndGodNodes(symbols, persistedEdges, 2);
         for (const auto& sym : symbols) {
@@ -474,20 +491,19 @@ void MainWindow::seedDemoProjectIfEmpty() {
         }
 
         const std::string demoNotePath = "architecture/doc_drift_spec.md";
-        vault_.writeNoteMarkdown(
-            demoNotePath,
+        const std::string demoMd =
             "# 文档漂移巡检架构笔记\n\n"
             "当源码函数体归一化哈希与锚定值不一致时，星盘将自动标橙提醒。\n\n"
             "- 核心解析入口: code://codelabe::engine::TreeSitterParser::parseCppSource\n"
-            "- 漂移巡检核心: code://codelabe::engine::GitTracker::checkDocDrift\n"
-        );
+            "- 漂移巡检核心: code://codelabe::engine::GitTracker::checkDocDrift\n";
+        vault_.writeNoteMarkdown(demoNotePath, demoMd);
 
         core::Note note;
         note.projectId = projectId;
         note.mdRelPath = demoNotePath;
         note.title = "文档漂移巡检架构笔记";
         note.updatedAt = ts;
-        const int64_t noteId = dao_.upsertNote(note);
+        const int64_t noteId = dao_.upsertNote(note, demoMd);
 
         core::NoteAnchor driftedAnchor;
         driftedAnchor.noteId = noteId;
@@ -550,9 +566,16 @@ void MainWindow::refreshCurrentProjectViews() {
     currentSymbols_ = dao_.listSymbols(activeProjectId_);
     currentEdges_ = dao_.listSymbolEdges(activeProjectId_);
     currentCanvasNodes_ = dao_.listCanvasNodes(activeProjectId_, "main");
+    currentCanvasLinks_ = dao_.listCanvasLinks(activeProjectId_, "main");
     currentAnchors_ = dao_.listAnchorsForProject(activeProjectId_);
 
-    mindMapView_->renderGraph(currentCanvasNodes_, currentSymbols_, currentEdges_, currentAnchors_);
+    mindMapView_->renderGraph(
+        currentCanvasNodes_,
+        currentSymbols_,
+        currentEdges_,
+        currentAnchors_,
+        currentCanvasLinks_
+    );
     populateSymbolTree(searchInput_ ? searchInput_->text() : QString{});
 
     // Update PM 4-views
@@ -655,24 +678,67 @@ void MainWindow::populateWbsTable(const std::vector<core::TaskItem>& tasks) {
 }
 
 void MainWindow::attachFileWatcherForProject(const core::Project& project) {
+    if (watchedProjectId_ == project.id && watchedRepoRoot_ == project.repoRootPath && fileWatcher_) {
+        return;
+    }
     if (fileWatcher_) {
         fileWatcher_->stop();
         fileWatcher_.reset();
     }
+    watchedProjectId_ = 0;
+    watchedRepoRoot_.clear();
+
     if (!project.repoRootPath.empty() && std::filesystem::is_directory(project.repoRootPath)) {
         fileWatcher_ = std::make_unique<engine::FileWatcher>(
             project.id, project.repoRootPath, eventBus_
         );
         fileWatcher_->start();
+        watchedProjectId_ = project.id;
+        watchedRepoRoot_ = project.repoRootPath;
     }
 }
 
 void MainWindow::scanRepositoryAsync(const QString& repoPath) {
+    if (shuttingDown_.load()) return;
+
+    // Prevent concurrent scan storms; coalesce rapid file saves into one follow-up pass
+    if (scanInProgress_.exchange(true)) {
+        std::lock_guard<std::mutex> lock(pendingScanMutex_);
+        pendingScanRepoPath_ = repoPath;
+        return;
+    }
+
     const std::string rootStr = repoPath.toStdString();
     statusBar()->showMessage(QStringLiteral("正在后台解析仓库: %1 ...").arg(repoPath));
 
-    (void)QtConcurrent::run([this, rootStr]() {
+    activeScanFuture_ = QtConcurrent::run([this, rootStr]() {
+        auto scheduleNextOrClear = [this]() {
+            QString nextPath;
+            {
+                std::lock_guard<std::mutex> lock(pendingScanMutex_);
+                nextPath = std::move(pendingScanRepoPath_);
+                pendingScanRepoPath_.clear();
+            }
+            scanInProgress_.store(false);
+            if (!nextPath.isEmpty() && !shuttingDown_.load()) {
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, nextPath]() {
+                        if (!shuttingDown_.load()) {
+                            scanRepositoryAsync(nextPath);
+                        }
+                    },
+                    Qt::QueuedConnection
+                );
+            }
+        };
+
         try {
+            if (shuttingDown_.load()) {
+                scheduleNextOrClear();
+                return;
+            }
+
             const std::filesystem::path root(rootStr);
             engine::GitTracker git;
             engine::TreeSitterParser parser;
@@ -694,12 +760,15 @@ void MainWindow::scanRepositoryAsync(const QString& repoPath) {
             const int64_t projectId = dao_.upsertProject(proj);
 
             std::vector<std::pair<std::string, std::string>> allRawCalls;
-            std::unordered_map<std::string, int64_t> fileIdByRelPath;
 
             for (auto it = std::filesystem::recursive_directory_iterator(
                      root, std::filesystem::directory_options::skip_permission_denied);
                  it != std::filesystem::recursive_directory_iterator();
                  ++it) {
+                if (shuttingDown_.load()) {
+                    scheduleNextOrClear();
+                    return;
+                }
                 if (it->is_directory() && shouldSkipDirectory(it->path().filename())) {
                     it.disable_recursion_pending();
                     continue;
@@ -719,14 +788,13 @@ void MainWindow::scanRepositoryAsync(const QString& repoPath) {
                 sf.lastModified = nowEpochSeconds();
 
                 const auto parsed = parser.parseFile(projectId, 0, it->path());
-                const int64_t fileId = dao_.upsertFileGraph(projectId, sf, parsed.symbols, {});
-                fileIdByRelPath[relPath] = fileId;
+                dao_.upsertFileGraph(projectId, sf, parsed.symbols, {});
                 allRawCalls.insert(allRawCalls.end(),
                                    parsed.rawCallPairs.begin(),
                                    parsed.rawCallPairs.end());
             }
 
-            // Resolve raw call pairs to persisted symbol edges
+            // Resolve raw call pairs to persisted symbol edges (no cross-container iterator comparison)
             auto symbols = dao_.listSymbols(projectId);
             std::unordered_map<std::string, int64_t> idByQname;
             std::unordered_map<std::string, int64_t> idByShortName;
@@ -739,33 +807,24 @@ void MainWindow::scanRepositoryAsync(const QString& repoPath) {
             for (const auto& [callerQname, calleeName] : allRawCalls) {
                 auto srcIt = idByQname.find(callerQname);
                 if (srcIt == idByQname.end()) continue;
-                auto dstIt = idByQname.find(calleeName);
-                if (dstIt == idByQname.end()) {
-                    dstIt = idByShortName.find(calleeName);
+
+                int64_t dstId = 0;
+                if (auto qIt = idByQname.find(calleeName); qIt != idByQname.end()) {
+                    dstId = qIt->second;
+                } else if (auto sIt = idByShortName.find(calleeName); sIt != idByShortName.end()) {
+                    dstId = sIt->second;
                 }
-                if (dstIt != idByShortName.end() && srcIt->second != dstIt->second) {
+
+                if (dstId > 0 && srcIt->second != dstId) {
                     resolvedEdges.push_back({
-                        0, projectId, srcIt->second, dstIt->second,
+                        0, projectId, srcIt->second, dstId,
                         "CALLS", "EXTRACTED", "", 1.0
                     });
                 }
             }
 
-            if (!resolvedEdges.empty() && !symbols.empty()) {
-                auto files = dao_.listSourceFiles(projectId);
-                if (!files.empty()) {
-                    // Attach resolved edges to the project symbol graph
-                    std::vector<core::Symbol> fileSymbols;
-                    for (const auto& sym : symbols) {
-                        if (sym.fileId == files.front().id) {
-                            fileSymbols.push_back(sym);
-                        }
-                    }
-                    dao_.upsertFileGraph(projectId, files.front(), fileSymbols, resolvedEdges);
-                }
-            }
+            dao_.replaceProjectEdges(projectId, resolvedEdges);
 
-            symbols = dao_.listSymbols(projectId);
             const auto edges = dao_.listSymbolEdges(projectId);
             clusterEngine.computeClustersAndGodNodes(symbols, edges, 5);
             for (const auto& sym : symbols) {
@@ -797,26 +856,35 @@ void MainWindow::scanRepositoryAsync(const QString& repoPath) {
             git.checkDocDrift(projectId, dao_);
             dao_.updateProjectIndexedOid(projectId, headOid);
 
-            QMetaObject::invokeMethod(
-                this,
-                [this, projectId]() {
-                    activeProjectId_ = projectId;
-                    reloadAllData();
-                    statusBar()->showMessage(QStringLiteral("仓库索引与漂移巡检已完成"), 4000);
-                },
-                Qt::QueuedConnection
-            );
+            if (!shuttingDown_.load()) {
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, projectId]() {
+                        if (shuttingDown_.load()) return;
+                        activeProjectId_ = projectId;
+                        reloadAllData();
+                        statusBar()->showMessage(QStringLiteral("仓库索引与漂移巡检已完成"), 4000);
+                    },
+                    Qt::QueuedConnection
+                );
+            }
         } catch (const std::exception& ex) {
             spdlog::error("Repository scan failed: {}", ex.what());
             const QString msg = QString::fromUtf8(ex.what());
-            QMetaObject::invokeMethod(
-                this,
-                [this, msg]() {
-                    statusBar()->showMessage(QStringLiteral("仓库扫描失败: %1").arg(msg), 6000);
-                },
-                Qt::QueuedConnection
-            );
+            if (!shuttingDown_.load()) {
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, msg]() {
+                        if (!shuttingDown_.load()) {
+                            statusBar()->showMessage(QStringLiteral("仓库扫描失败: %1").arg(msg), 6000);
+                        }
+                    },
+                    Qt::QueuedConnection
+                );
+            }
         }
+
+        scheduleNextOrClear();
     });
 }
 
@@ -843,6 +911,9 @@ void MainWindow::onSearchTextChanged(const QString& text) {
 }
 
 void MainWindow::onNodeSelected(int64_t canvasNodeId) {
+    if (canvasNodeId != selectedCanvasNodeId_ && selectedCanvasNodeId_ > 0) {
+        previousSelectedCanvasNodeId_ = selectedCanvasNodeId_;
+    }
     selectedCanvasNodeId_ = canvasNodeId;
     selectedAnchorId_ = 0;
 
@@ -915,7 +986,7 @@ void MainWindow::onNodePositionCommitted(int64_t canvasNodeId, double x, double 
 }
 
 void MainWindow::onRadialAction(const QString& actionId) {
-    if (actionId == QStringLiteral("add_note")) {
+    if (actionId == QLatin1String(RadialMenu::kActionAddSticky)) {
         core::CanvasNode card;
         card.projectId = activeProjectId_;
         card.boardName = "main";
@@ -928,11 +999,31 @@ void MainWindow::onRadialAction(const QString& actionId) {
         undoStack_.push(new mcp::UpsertReviewCardCommand(
             dao_, card, [this]() { refreshCurrentProjectViews(); }
         ));
-    } else if (actionId == QStringLiteral("inspect")) {
-        inspectorTabs_->setVisible(true);
-    } else if (actionId == QStringLiteral("inbox")) {
-        onOpenInboxDialog();
-    } else if (actionId == QStringLiteral("check_drift")) {
+    } else if (actionId == QLatin1String(RadialMenu::kActionConnectLink)) {
+        int64_t srcId = previousSelectedCanvasNodeId_;
+        int64_t dstId = selectedCanvasNodeId_;
+        if ((srcId <= 0 || dstId <= 0 || srcId == dstId) && currentCanvasNodes_.size() >= 2) {
+            srcId = currentCanvasNodes_[0].id;
+            dstId = currentCanvasNodes_[1].id;
+        }
+        if (srcId > 0 && dstId > 0 && srcId != dstId) {
+            core::CanvasLink link;
+            link.projectId = activeProjectId_;
+            link.boardName = "main";
+            link.srcNodeId = srcId;
+            link.dstNodeId = dstId;
+            link.label = "人工业务连线";
+            link.colorHex = "#7C3AED";
+            link.isDashed = true;
+            dao_.insertCanvasLink(link);
+            refreshCurrentProjectViews();
+            statusBar()->showMessage(QStringLiteral("已创建自定义虚线关联连线"), 3000);
+        } else {
+            statusBar()->showMessage(QStringLiteral("请先在画布上依次选中两个节点再关联连线"), 3500);
+        }
+    } else if (actionId == QLatin1String(RadialMenu::kActionToggleInspector)) {
+        onToggleInspector();
+    } else if (actionId == QLatin1String(RadialMenu::kActionCheckDrift)) {
         engine::GitTracker git;
         const auto findings = git.checkDocDrift(activeProjectId_, dao_);
         refreshCurrentProjectViews();

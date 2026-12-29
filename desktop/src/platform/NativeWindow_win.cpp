@@ -8,6 +8,23 @@
 
 namespace codelabe::platform {
 
+namespace {
+
+std::wstring utf8ToWide(const std::string& utf8) {
+    if (utf8.empty()) return {};
+    const int needed = MultiByteToWideChar(
+        CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0
+    );
+    if (needed <= 0) return {};
+    std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+    MultiByteToWideChar(
+        CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(), needed
+    );
+    return wide;
+}
+
+} // namespace
+
 void applyNativeTitleBarTheme(QWidget* window, bool darkMode) {
     if (!window) return;
     HWND hwnd = reinterpret_cast<HWND>(window->winId());
@@ -17,13 +34,14 @@ void applyNativeTitleBarTheme(QWidget* window, bool darkMode) {
 }
 
 void revealInFileManager(const std::string& absPath) {
-    std::string args = "/select,\"" + absPath + "\"";
-    ShellExecuteA(nullptr, "open", "explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+    const std::wstring args = L"/select,\"" + utf8ToWide(absPath) + L"\"";
+    ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
 }
 
 std::string queryFileInode(const std::string& absPath) {
-    HANDLE hFile = CreateFileA(
-        absPath.c_str(),
+    const std::wstring widePath = utf8ToWide(absPath);
+    HANDLE hFile = CreateFileW(
+        widePath.c_str(),
         0,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr,

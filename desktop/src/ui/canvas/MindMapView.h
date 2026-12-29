@@ -11,10 +11,12 @@
 
 namespace codelabe::ui {
 
+class BundledEdgeItem;
+
 /**
  * QGraphicsView spatial canvas with BSP tree indexing (no deprecated macOS
- * OpenGL viewport), pinch gesture support, semantic zoom tiering, and 'A' key
- * radial menu.
+ * OpenGL viewport), pinch & macOS trackpad native gesture support, semantic
+ * zoom tiering, live-following edges, and 'A' key radial menu.
  */
 class MindMapView : public QGraphicsView {
     Q_OBJECT
@@ -25,7 +27,8 @@ public:
         const std::vector<core::CanvasNode>& nodes,
         const std::vector<core::Symbol>& symbols,
         const std::vector<core::SymbolEdge>& edges,
-        const std::vector<core::NoteAnchor>& anchors
+        const std::vector<core::NoteAnchor>& anchors,
+        const std::vector<core::CanvasLink>& canvasLinks = {}
     );
 
     void setSemanticTier(core::SemanticZoomTier tier);
@@ -44,12 +47,21 @@ protected:
     void keyPressEvent(QKeyEvent* event) override;
 
 private:
+    struct EdgeBinding {
+        BundledEdgeItem* edge{nullptr};
+        MindNodeItem* src{nullptr};
+        MindNodeItem* dst{nullptr};
+    };
+
     void updateSemanticTierFromScale(qreal scaleFactor);
+    void updateEdgesForNode(int64_t canvasNodeId);
+    static void syncEdgeEndpoints(const EdgeBinding& binding);
 
     QGraphicsScene* scene_{nullptr};
     RadialMenu* radialMenu_{nullptr};
     core::SemanticZoomTier currentTier_{core::SemanticZoomTier::Symbol};
     std::unordered_map<int64_t, MindNodeItem*> itemByNodeId_;
+    std::vector<EdgeBinding> edgeBindings_;
 };
 
 } // namespace codelabe::ui

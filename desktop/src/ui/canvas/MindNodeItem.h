@@ -35,11 +35,13 @@ public:
 
 signals:
     void nodeSelected(int64_t canvasNodeId);
-    void nodeMoved(int64_t canvasNodeId, double x, double y);
+    void nodePositionPreviewChanged(int64_t canvasNodeId);
+    void nodePositionCommitted(int64_t canvasNodeId, double x, double y);
 
 protected:
     QVariant itemChange(GraphicsItemChange change, const QVariant& value) override;
     void mousePressEvent(QGraphicsSceneMouseEvent* event) override;
+    void mouseReleaseEvent(QGraphicsSceneMouseEvent* event) override;
     void mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event) override;
 
 private:
@@ -47,6 +49,7 @@ private:
     core::SemanticZoomTier tier_{core::SemanticZoomTier::Symbol};
     bool isDrifted_{false};
     bool isGodNode_{false};
+    QPointF dragStartPos_;
 };
 
 } // namespace codelabe::ui

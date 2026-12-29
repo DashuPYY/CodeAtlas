@@ -13,6 +13,11 @@ namespace codelabe::ui {
 class RadialMenu : public QWidget {
     Q_OBJECT
 public:
+    static inline constexpr const char* kActionAddSticky = "add_sticky";
+    static inline constexpr const char* kActionConnectLink = "connect_link";
+    static inline constexpr const char* kActionCheckDrift = "check_drift";
+    static inline constexpr const char* kActionToggleInspector = "toggle_inspector";
+
     explicit RadialMenu(QWidget* parent = nullptr);
 
     void popupAt(const QPoint& globalCenter);

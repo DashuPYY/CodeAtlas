@@ -4,6 +4,7 @@
 #include <QCursor>
 #include <QGestureEvent>
 #include <QKeyEvent>
+#include <QNativeGestureEvent>
 #include <QPinchGesture>
 #include <QWheelEvent>
 #include <unordered_set>
@@ -27,14 +28,36 @@ MindMapView::MindMapView(QWidget* parent)
     connect(radialMenu_, &RadialMenu::actionTriggered, this, &MindMapView::radialActionRequested);
 }
 
+void MindMapView::syncEdgeEndpoints(const EdgeBinding& binding) {
+    if (!binding.edge || !binding.src || !binding.dst) return;
+    const QRectF srcRect = binding.src->sceneBoundingRect();
+    const QRectF dstRect = binding.dst->sceneBoundingRect();
+    const bool leftToRight = srcRect.center().x() <= dstRect.center().x();
+    const QPointF p1(leftToRight ? srcRect.right() : srcRect.left(), srcRect.center().y());
+    const QPointF p2(leftToRight ? dstRect.left() : dstRect.right(), dstRect.center().y());
+    binding.edge->updateEndpoints(p1, p2);
+}
+
+void MindMapView::updateEdgesForNode(int64_t canvasNodeId) {
+    for (const auto& binding : edgeBindings_) {
+        if ((binding.src && binding.src->canvasNodeId() == canvasNodeId) ||
+            (binding.dst && binding.dst->canvasNodeId() == canvasNodeId)) {
+            syncEdgeEndpoints(binding);
+        }
+    }
+}
+
 void MindMapView::renderGraph(
     const std::vector<core::CanvasNode>& nodes,
     const std::vector<core::Symbol>& symbols,
     const std::vector<core::SymbolEdge>& edges,
-    const std::vector<core::NoteAnchor>& anchors
+    const std::vector<core::NoteAnchor>& anchors,
+    const std::vector<core::CanvasLink>& canvasLinks
 ) {
-    scene_->clear();
+    // Clear lookup maps before clearing the scene so no dangling pointers remain
     itemByNodeId_.clear();
+    edgeBindings_.clear();
+    scene_->clear();
 
     std::unordered_set<int64_t> driftedSymbols;
     for (const auto& a : anchors) {
@@ -66,7 +89,8 @@ void MindMapView::renderGraph(
         }
 
         connect(item, &MindNodeItem::nodeSelected, this, &MindMapView::nodeSelected);
-        connect(item, &MindNodeItem::nodeMoved, this, &MindMapView::nodePositionCommitted);
+        connect(item, &MindNodeItem::nodePositionPreviewChanged, this, &MindMapView::updateEdgesForNode);
+        connect(item, &MindNodeItem::nodePositionCommitted, this, &MindMapView::nodePositionCommitted);
     }
 
     for (const auto& edge : edges) {
@@ -74,15 +98,33 @@ void MindMapView::renderGraph(
         auto dstIt = itemBySymbolId.find(edge.dstSymbolId);
         if (srcIt == itemBySymbolId.end() || dstIt == itemBySymbolId.end()) continue;
 
-        const QRectF srcRect = srcIt->second->sceneBoundingRect();
-        const QRectF dstRect = dstIt->second->sceneBoundingRect();
-        const QPointF p1(srcRect.right(), srcRect.center().y());
-        const QPointF p2(dstRect.left(), dstRect.center().y());
-
         const bool dashed = (edge.confidence != "EXTRACTED") || (edge.edgeKind == "TEMPORAL_COUPLE");
         const QColor color = (edge.edgeKind == "TEMPORAL_COUPLE") ? QColor("#DC2626") : QColor("#2563EB");
 
-        scene_->addItem(new BundledEdgeItem(p1, p2, QString::fromStdString(edge.label), dashed, color));
+        auto* edgeItem = new BundledEdgeItem(
+            QPointF{}, QPointF{}, QString::fromStdString(edge.label), dashed, color
+        );
+        scene_->addItem(edgeItem);
+        EdgeBinding binding{edgeItem, srcIt->second, dstIt->second};
+        syncEdgeEndpoints(binding);
+        edgeBindings_.push_back(binding);
+    }
+
+    for (const auto& link : canvasLinks) {
+        auto srcIt = itemByNodeId_.find(link.srcNodeId);
+        auto dstIt = itemByNodeId_.find(link.dstNodeId);
+        if (srcIt == itemByNodeId_.end() || dstIt == itemByNodeId_.end()) continue;
+
+        const QColor color = link.colorHex.empty()
+            ? QColor("#64748B")
+            : QColor(QString::fromStdString(link.colorHex));
+        auto* edgeItem = new BundledEdgeItem(
+            QPointF{}, QPointF{}, QString::fromStdString(link.label), link.isDashed, color
+        );
+        scene_->addItem(edgeItem);
+        EdgeBinding binding{edgeItem, srcIt->second, dstIt->second};
+        syncEdgeEndpoints(binding);
+        edgeBindings_.push_back(binding);
     }
 }
 
@@ -90,6 +132,9 @@ void MindMapView::setSemanticTier(core::SemanticZoomTier tier) {
     currentTier_ = tier;
     for (auto& [_, item] : itemByNodeId_) {
         item->setSemanticTier(tier);
+    }
+    for (const auto& binding : edgeBindings_) {
+        syncEdgeEndpoints(binding);
     }
     emit semanticTierChanged(tier);
 }
@@ -107,6 +152,18 @@ void MindMapView::updateSemanticTierFromScale(qreal scaleFactor) {
 }
 
 bool MindMapView::event(QEvent* event) {
+    if (event->type() == QEvent::NativeGesture) {
+        auto* nge = static_cast<QNativeGestureEvent*>(event);
+        if (nge->gestureType() == Qt::ZoomNativeGesture) {
+            const qreal factor = 1.0 + nge->value();
+            if (factor > 0.2 && factor < 5.0) {
+                scale(factor, factor);
+                updateSemanticTierFromScale(transform().m11());
+            }
+            event->accept();
+            return true;
+        }
+    }
     if (event->type() == QEvent::Gesture) {
         auto* gestureEvent = static_cast<QGestureEvent*>(event);
         if (QGesture* pinch = gestureEvent->gesture(Qt::PinchGesture)) {

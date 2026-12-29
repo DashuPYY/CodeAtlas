@@ -3,8 +3,11 @@
 #include "core/Models.h"
 #include "storage/GraphDao.h"
 
+#include <QByteArray>
+#include <QHash>
 #include <QObject>
 #include <QTcpServer>
+#include <QTcpSocket>
 #include <QUndoStack>
 #include <functional>
 #include <nlohmann/json.hpp>
@@ -13,7 +16,8 @@ namespace codelabe::mcp {
 
 /**
  * Local-only MCP JSON-RPC 2.0 server strictly bound to 127.0.0.1.
- * Enforces three permission modes: Off / ReadOnly / ReadWrite.
+ * Supports standard MCP handshake (initialize / tools/list / tools/call)
+ * as well as direct JSON-RPC tool calls under Off / ReadOnly / ReadWrite modes.
  */
 class McpServer : public QObject {
     Q_OBJECT
@@ -41,10 +45,13 @@ private slots:
     void handleNewConnection();
 
 private:
+    nlohmann::json invokeTool(const std::string& toolName, const nlohmann::json& args, bool& ok, int& errCode, std::string& errMsg);
+
     storage::GraphDao& dao_;
     QUndoStack& undoStack_;
     std::function<void()> onCanvasMutated_;
     QTcpServer server_;
+    QHash<QTcpSocket*, QByteArray> rxBuffers_;
     core::McpPermission permission_{core::McpPermission::ReadOnly};
 };
 

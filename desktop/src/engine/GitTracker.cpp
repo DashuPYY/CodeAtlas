@@ -82,7 +82,19 @@ std::vector<DriftFinding> GitTracker::checkDocDrift(int64_t projectId, storage::
 
     for (const auto& anchor : anchors) {
         const auto latestSym = dao.findSymbolByQname(projectId, anchor.anchoredQname);
-        if (!latestSym) continue;
+        if (!latestSym) {
+            const std::string summary =
+                "锚定符号已在源码中删除或重命名: " + anchor.anchoredQname;
+            dao.setAnchorDriftState(anchor.id, true, summary);
+            findings.push_back({
+                anchor.id,
+                anchor.anchoredQname,
+                anchor.anchoredBodyHash,
+                "(deleted)",
+                summary
+            });
+            continue;
+        }
 
         const bool drifted = latestSym->bodyHash != anchor.anchoredBodyHash;
         if (drifted) {

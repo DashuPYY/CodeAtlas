@@ -159,6 +159,9 @@ std::string TreeSitterParser::normalizeCodeBody(std::string_view code) {
 
     bool inLineComment = false;
     bool inBlockComment = false;
+    bool inDoubleQuote = false;
+    bool inSingleQuote = false;
+    bool escapeNext = false;
     bool lastWasSpace = true;
 
     for (std::size_t i = 0; i < code.size(); ++i) {
@@ -180,6 +183,45 @@ std::string TreeSitterParser::normalizeCodeBody(std::string_view code) {
                 inBlockComment = false;
                 ++i;
             }
+            continue;
+        }
+        if (inDoubleQuote) {
+            out.push_back(c);
+            lastWasSpace = false;
+            if (escapeNext) {
+                escapeNext = false;
+            } else if (c == '\\') {
+                escapeNext = true;
+            } else if (c == '"') {
+                inDoubleQuote = false;
+            }
+            continue;
+        }
+        if (inSingleQuote) {
+            out.push_back(c);
+            lastWasSpace = false;
+            if (escapeNext) {
+                escapeNext = false;
+            } else if (c == '\\') {
+                escapeNext = true;
+            } else if (c == '\'') {
+                inSingleQuote = false;
+            }
+            continue;
+        }
+
+        if (c == '"') {
+            inDoubleQuote = true;
+            escapeNext = false;
+            out.push_back(c);
+            lastWasSpace = false;
+            continue;
+        }
+        if (c == '\'') {
+            inSingleQuote = true;
+            escapeNext = false;
+            out.push_back(c);
+            lastWasSpace = false;
             continue;
         }
         if (c == '/' && next == '/') {

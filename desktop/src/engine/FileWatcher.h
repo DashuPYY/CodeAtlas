@@ -5,6 +5,7 @@
 #include <efsw/efsw.hpp>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -39,6 +40,7 @@ private:
     std::unique_ptr<efsw::FileWatcher> watcher_;
     efsw::WatchID watchId_{0};
     std::mutex queueMutex_;
+    std::condition_variable queueCv_;
     std::set<std::string> pendingPaths_;
     std::atomic<bool> running_{false};
     std::thread flushThread_;

@@ -61,6 +61,21 @@ TEST_CASE("TreeSitterParser body hash ignores comments and whitespace", "[ast][h
 
     REQUIRE(h1 == h2);
     REQUIRE(h1 != h3);
+
+    const std::string withUrlA = R"cpp(
+        std::string url() {
+            // real comment
+            return "http://127.0.0.1:17320";
+        }
+    )cpp";
+    const std::string withUrlB = R"cpp(
+        std::string url() {
+            return "http://127.0.0.1:9999";
+        }
+    )cpp";
+    REQUIRE(codelabe::engine::TreeSitterParser::normalizeCodeBody(withUrlA).find("http://127.0.0.1:17320") != std::string::npos);
+    REQUIRE(codelabe::engine::TreeSitterParser::computeBodyHash(withUrlA) !=
+            codelabe::engine::TreeSitterParser::computeBodyHash(withUrlB));
 }
 
 TEST_CASE("TreeSitterParser extracts C++ classes, methods, and calls", "[ast][cpp]") {
@@ -146,7 +161,7 @@ TEST_CASE("ClangdClient frames and parses Content-Length JSON-RPC payloads", "[l
     REQUIRE((*parsed)["id"] == 1);
 }
 
-TEST_CASE("Database WAL + GraphDao + GitTracker detect doc drift end-to-end", "[storage][drift]") {
+TEST_CASE("Database WAL + GraphDao + VaultManager + GitTracker detect doc drift and FK edges safely", "[storage][drift]") {
     TempWorkspace ws;
     codelabe::storage::Database db(ws.dir / "test.db");
     db.initializeSchema(loadSchemaSql());
@@ -162,36 +177,54 @@ TEST_CASE("Database WAL + GraphDao + GitTracker detect doc drift end-to-end", "[
     sf.relPath = "src/a.cpp";
     sf.language = "cpp";
 
-    codelabe::core::Symbol sym;
-    sym.projectId = projectId;
-    sym.qualifiedName = "demo::check";
-    sym.shortName = "check";
-    sym.kind = "function";
-    sym.bodyHash = "new-body-hash-999";
+    codelabe::core::Symbol symA;
+    symA.projectId = projectId;
+    symA.qualifiedName = "demo::caller";
+    symA.shortName = "caller";
+    symA.kind = "function";
+    symA.bodyHash = "hash-caller-1";
 
-    dao.upsertFileGraph(projectId, sf, {sym}, {});
-    const auto persisted = dao.findSymbolByQname(projectId, "demo::check");
-    REQUIRE(persisted.has_value());
+    codelabe::core::Symbol symB;
+    symB.projectId = projectId;
+    symB.qualifiedName = "demo::check";
+    symB.shortName = "check";
+    symB.kind = "function";
+    symB.bodyHash = "hash-check-v1";
 
-    codelabe::core::Note note;
-    note.projectId = projectId;
-    note.mdRelPath = "notes/check.md";
-    note.title = "Check Design";
-    const int64_t noteId = dao.upsertNote(note);
+    dao.upsertFileGraph(projectId, sf, {symA, symB}, {});
+    const auto persistedA = dao.findSymbolByQname(projectId, "demo::caller");
+    const auto persistedB = dao.findSymbolByQname(projectId, "demo::check");
+    REQUIRE(persistedA.has_value());
+    REQUIRE(persistedB.has_value());
 
-    codelabe::core::NoteAnchor anchor;
-    anchor.noteId = noteId;
-    anchor.symbolId = persisted->id;
-    anchor.anchoredQname = "demo::check";
-    anchor.anchoredCommit = "abc123";
-    anchor.anchoredBodyHash = "old-body-hash-111";
-    dao.replaceNoteAnchors(noteId, {anchor});
+    // P0-1 regression: replaceProjectEdges must succeed under PRAGMA foreign_keys = ON
+    REQUIRE_NOTHROW(dao.replaceProjectEdges(projectId, {
+        {0, projectId, persistedA->id, persistedB->id, "CALLS", "EXTRACTED", "calls", 1.0}
+    }));
+    REQUIRE(dao.listSymbolEdges(projectId).size() == 1);
+
+    // P0-3 regression: VaultManager creates initial anchor hash, then preserves it when code changes
+    codelabe::storage::VaultManager vault(ws.dir / "vault");
+    vault.writeNoteMarkdown(
+        "notes/check.md",
+        "# Check Design\nUniqueBodyKeywordXYZ anchored to code://demo::check and code://demo::deleted_fn.\n"
+    );
+    REQUIRE(vault.scanAndSyncProject(projectId, "commit-1", dao) == 1);
+
+    // Mutate demo::check body hash in source file, then rescan vault BEFORE checkDocDrift
+    symB.bodyHash = "hash-check-v2";
+    dao.upsertFileGraph(projectId, sf, {symA, symB}, {});
+    REQUIRE(vault.scanAndSyncProject(projectId, "commit-2", dao) == 1);
 
     codelabe::engine::GitTracker tracker;
     const auto findings = tracker.checkDocDrift(projectId, dao);
-    REQUIRE(findings.size() == 1);
-    REQUIRE(findings[0].qualifiedName == "demo::check");
+    // Both demo::check (hash changed) and demo::deleted_fn (missing symbol) must be flagged
+    REQUIRE(findings.size() == 2);
 
-    const auto hits = dao.searchFts("check", 10);
-    REQUIRE_FALSE(hits.empty());
+    // P0-5 regression: FTS5 special characters (::, -, ", parens) must never throw, and note body must match
+    REQUIRE_NOTHROW(dao.searchFts("demo::check", 10));
+    REQUIRE_NOTHROW(dao.searchFts("foo-bar (baz) \"qux\"", 10));
+    const auto bodyHits = dao.searchFts("UniqueBodyKeywordXYZ", 10);
+    REQUIRE_FALSE(bodyHits.empty());
+    REQUIRE(bodyHits.front().entityType == "note");
 }

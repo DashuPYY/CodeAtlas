@@ -15,6 +15,7 @@
 #include "ui/pm/ProjectCardsView.h"
 
 #include <QComboBox>
+#include <QFuture>
 #include <QLineEdit>
 #include <QMainWindow>
 #include <QSplitter>
@@ -23,7 +24,10 @@
 #include <QTableWidget>
 #include <QTreeWidget>
 #include <QUndoStack>
+#include <atomic>
 #include <memory>
+#include <mutex>
+#include <string>
 #include <vector>
 
 namespace codelabe::ui {
@@ -98,18 +102,28 @@ private:
     InboxDialog* inboxDialog_{nullptr};
 
     std::unique_ptr<engine::FileWatcher> fileWatcher_;
+    int64_t watchedProjectId_{0};
+    std::string watchedRepoRoot_;
     core::EventBus::SubscriptionId fileEventSub_{0};
     core::EventBus::SubscriptionId graphEventSub_{0};
+
+    std::atomic<bool> shuttingDown_{false};
+    std::atomic<bool> scanInProgress_{false};
+    std::mutex pendingScanMutex_;
+    QString pendingScanRepoPath_;
+    QFuture<void> activeScanFuture_;
 
     std::vector<core::Project> projects_;
     std::vector<core::SourceFile> currentFiles_;
     std::vector<core::Symbol> currentSymbols_;
     std::vector<core::SymbolEdge> currentEdges_;
     std::vector<core::CanvasNode> currentCanvasNodes_;
+    std::vector<core::CanvasLink> currentCanvasLinks_;
     std::vector<core::NoteAnchor> currentAnchors_;
 
     int64_t activeProjectId_{0};
     int64_t selectedCanvasNodeId_{0};
+    int64_t previousSelectedCanvasNodeId_{0};
     int64_t selectedAnchorId_{0};
     bool darkMode_{false};
 };

@@ -1,10 +1,44 @@
 #include "ui/inspector/MarkdownEditor.h"
 
 #include <QHBoxLayout>
+#include <QRegularExpression>
 #include <QUrl>
 #include <QVBoxLayout>
 
 namespace codelabe::ui {
+
+namespace {
+
+QString linkifyCodeAnchors(const QString& rawMarkdown) {
+    // Convert bare code://ns::Class::Method anchors into RFC-3986 safe
+    // triple-slash links [code://...](code:///...) so QUrl never misparses "::" as host:port.
+    static const QRegularExpression kBareCodeLink(
+        QStringLiteral(R"((?<!\()code://([A-Za-z0-9_:.<>/-]+))")
+    );
+    QString out = rawMarkdown;
+    out.replace(kBareCodeLink, QStringLiteral("[code://\\1](code:///\\1)"));
+    return out;
+}
+
+QString extractQnameFromCodeUrl(const QUrl& url) {
+    const QString raw = url.toString(QUrl::None);
+    QString qname;
+    if (raw.startsWith(QStringLiteral("code:///"))) {
+        qname = raw.mid(8);
+    } else if (raw.startsWith(QStringLiteral("code://"))) {
+        qname = raw.mid(7);
+    } else {
+        qname = url.path();
+        if (qname.startsWith('/')) qname.remove(0, 1);
+    }
+    while (!qname.isEmpty() &&
+           (qname.endsWith('.') || qname.endsWith(',') || qname.endsWith(';') || qname.endsWith(':'))) {
+        qname.chop(1);
+    }
+    return QUrl::fromPercentEncoding(qname.toUtf8());
+}
+
+} // namespace
 
 MarkdownEditor::MarkdownEditor(QWidget* parent) : QWidget(parent) {
     auto* layout = new QVBoxLayout(this);
@@ -44,9 +78,11 @@ MarkdownEditor::MarkdownEditor(QWidget* parent) : QWidget(parent) {
     });
 
     connect(preview_, &QTextBrowser::anchorClicked, this, [this](const QUrl& url) {
-        if (url.scheme() == "code") {
-            const QString qname = url.host() + url.path();
-            emit codeAnchorClicked(qname);
+        if (url.scheme() == QStringLiteral("code")) {
+            const QString qname = extractQnameFromCodeUrl(url);
+            if (!qname.isEmpty()) {
+                emit codeAnchorClicked(qname);
+            }
         }
     });
 }
@@ -63,7 +99,7 @@ QString MarkdownEditor::currentMarkdown() const {
 }
 
 void MarkdownEditor::refreshPreview() {
-    preview_->setMarkdown(editor_->toPlainText());
+    preview_->setMarkdown(linkifyCodeAnchors(editor_->toPlainText()));
 }
 
 } // namespace codelabe::ui

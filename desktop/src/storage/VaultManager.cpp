@@ -4,6 +4,7 @@
 #include <regex>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 
 namespace codelabe::storage {
 
@@ -59,7 +60,13 @@ std::size_t VaultManager::scanAndSyncProject(
         note.projectId = projectId;
         note.mdRelPath = relPath;
         note.title = extractTitle(body, entry.path());
-        const int64_t noteId = dao.upsertNote(note);
+        const int64_t noteId = dao.upsertNote(note, body);
+
+        const auto existingAnchors = dao.listAnchorsForNote(noteId);
+        std::unordered_map<std::string, core::NoteAnchor> existingByQname;
+        for (const auto& existing : existingAnchors) {
+            existingByQname[existing.anchoredQname] = existing;
+        }
 
         const auto anchorQnames = extractCodeAnchors(body);
         std::vector<core::NoteAnchor> anchors;
@@ -69,12 +76,24 @@ std::size_t VaultManager::scanAndSyncProject(
             core::NoteAnchor anchor;
             anchor.noteId = noteId;
             anchor.anchoredQname = qname;
-            anchor.anchoredCommit = currentCommitOid;
 
-            if (auto sym = dao.findSymbolByQname(projectId, qname)) {
+            const auto sym = dao.findSymbolByQname(projectId, qname);
+            if (sym) {
                 anchor.symbolId = sym->id;
                 anchor.fileId = sym->fileId;
-                anchor.anchoredBodyHash = sym->bodyHash;
+            }
+
+            if (auto it = existingByQname.find(qname); it != existingByQname.end()) {
+                // Preserve historical anchor baseline so GitTracker::checkDocDrift can detect changes
+                anchor.anchoredCommit = it->second.anchoredCommit;
+                anchor.anchoredBodyHash = it->second.anchoredBodyHash;
+                anchor.isDrifted = it->second.isDrifted;
+                anchor.driftSummary = it->second.driftSummary;
+            } else {
+                anchor.anchoredCommit = currentCommitOid;
+                if (sym) {
+                    anchor.anchoredBodyHash = sym->bodyHash;
+                }
             }
             anchors.push_back(std::move(anchor));
         }

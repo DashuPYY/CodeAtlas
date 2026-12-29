@@ -1,7 +1,10 @@
 #include "storage/GraphDao.h"
 
 #include <SQLiteCpp/Transaction.h>
+#include <cctype>
 #include <chrono>
+#include <spdlog/spdlog.h>
+#include <sstream>
 
 namespace codelabe::storage {
 
@@ -10,6 +13,33 @@ int64_t nowEpochSeconds() {
     return std::chrono::duration_cast<std::chrono::seconds>(
                std::chrono::system_clock::now().time_since_epoch())
         .count();
+}
+
+/**
+ * Escapes arbitrary user input (e.g. "codelabe::GitTracker", "foo-bar") into
+ * safe FTS5 prefix phrase tokens so reserved syntax characters never throw.
+ */
+std::string buildSafeFtsQuery(const std::string& raw) {
+    std::istringstream iss(raw);
+    std::string token;
+    std::ostringstream out;
+    bool first = true;
+    while (iss >> token) {
+        std::string escaped;
+        escaped.reserve(token.size() + 4);
+        for (char c : token) {
+            if (c == '"') {
+                escaped += "\"\"";
+            } else if (c != '\0') {
+                escaped.push_back(c);
+            }
+        }
+        if (escaped.empty()) continue;
+        if (!first) out << ' ';
+        out << '"' << escaped << "\"*";
+        first = false;
+    }
+    return out.str();
 }
 } // namespace
 
@@ -312,6 +342,36 @@ std::vector<core::SymbolEdge> GraphDao::listSymbolEdges(int64_t projectId) {
     return edges;
 }
 
+void GraphDao::replaceProjectEdges(int64_t projectId, const std::vector<core::SymbolEdge>& edges) {
+    std::lock_guard<std::mutex> lock(db_.mutex());
+    SQLite::Transaction tx(db_.raw());
+
+    SQLite::Statement del(db_.raw(), "DELETE FROM symbol_edges WHERE project_id = ?1;");
+    del.bind(1, projectId);
+    del.exec();
+
+    SQLite::Statement insEdge(
+        db_.raw(),
+        "INSERT OR REPLACE INTO symbol_edges (project_id, src_symbol_id, dst_symbol_id, edge_kind, confidence, label, weight) "
+        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);"
+    );
+    for (const auto& edge : edges) {
+        if (edge.srcSymbolId <= 0 || edge.dstSymbolId <= 0) continue;
+        insEdge.reset();
+        insEdge.clearBindings();
+        insEdge.bind(1, projectId);
+        insEdge.bind(2, edge.srcSymbolId);
+        insEdge.bind(3, edge.dstSymbolId);
+        insEdge.bind(4, edge.edgeKind);
+        insEdge.bind(5, edge.confidence);
+        insEdge.bind(6, edge.label);
+        insEdge.bind(7, edge.weight);
+        insEdge.exec();
+    }
+
+    tx.commit();
+}
+
 void GraphDao::updateSymbolClusterAndDegrees(int64_t symbolId, int clusterId, int inDegree, int outDegree) {
     std::lock_guard<std::mutex> lock(db_.mutex());
     SQLite::Statement stmt(
@@ -457,13 +517,13 @@ std::vector<core::CanvasLink> GraphDao::listCanvasLinks(int64_t projectId, const
     return links;
 }
 
-int64_t GraphDao::upsertNote(const core::Note& note) {
+int64_t GraphDao::upsertNote(const core::Note& note, const std::string& markdownBody) {
     std::lock_guard<std::mutex> lock(db_.mutex());
     SQLite::Statement stmt(
         db_.raw(),
         "INSERT INTO notes (project_id, md_rel_path, title, tags_json, updated_at) "
         "VALUES (?1, ?2, ?3, ?4, ?5) "
-        "ON CONFLICT(md_rel_path) DO UPDATE SET title = excluded.title, tags_json = excluded.tags_json, updated_at = excluded.updated_at;"
+        "ON CONFLICT(md_rel_path) DO UPDATE SET project_id = excluded.project_id, title = excluded.title, tags_json = excluded.tags_json, updated_at = excluded.updated_at;"
     );
     if (note.projectId) stmt.bind(1, *note.projectId); else stmt.bind(1);
     stmt.bind(2, note.mdRelPath);
@@ -484,7 +544,11 @@ int64_t GraphDao::upsertNote(const core::Note& note) {
     insFts.bind(1, noteId);
     insFts.bind(2, note.projectId.value_or(0));
     insFts.bind(3, note.title);
-    insFts.bind(4, note.mdRelPath + " " + note.tagsJson);
+    std::string ftsBody = note.mdRelPath + " " + note.tagsJson;
+    if (!markdownBody.empty()) {
+        ftsBody += "\n" + markdownBody;
+    }
+    insFts.bind(4, ftsBody);
     insFts.exec();
 
     return noteId;
@@ -537,6 +601,31 @@ void GraphDao::replaceNoteAnchors(int64_t noteId, const std::vector<core::NoteAn
         ins.exec();
     }
     tx.commit();
+}
+
+std::vector<core::NoteAnchor> GraphDao::listAnchorsForNote(int64_t noteId) {
+    std::lock_guard<std::mutex> lock(db_.mutex());
+    std::vector<core::NoteAnchor> anchors;
+    SQLite::Statement q(
+        db_.raw(),
+        "SELECT id, note_id, symbol_id, file_id, anchored_qname, anchored_commit, anchored_body_hash, is_drifted, drift_summary "
+        "FROM note_anchors WHERE note_id = ?1;"
+    );
+    q.bind(1, noteId);
+    while (q.executeStep()) {
+        core::NoteAnchor a;
+        a.id = q.getColumn(0).getInt64();
+        a.noteId = q.getColumn(1).getInt64();
+        if (!q.getColumn(2).isNull()) a.symbolId = q.getColumn(2).getInt64();
+        if (!q.getColumn(3).isNull()) a.fileId = q.getColumn(3).getInt64();
+        a.anchoredQname = q.getColumn(4).getString();
+        a.anchoredCommit = q.getColumn(5).getString();
+        a.anchoredBodyHash = q.getColumn(6).getString();
+        a.isDrifted = q.getColumn(7).getInt() != 0;
+        a.driftSummary = q.getColumn(8).getString();
+        anchors.push_back(std::move(a));
+    }
+    return anchors;
 }
 
 std::vector<core::NoteAnchor> GraphDao::listAnchorsForProject(int64_t projectId) {
@@ -733,23 +822,28 @@ void GraphDao::archiveInboxItem(int64_t inboxId, bool archived) {
 std::vector<core::SearchHit> GraphDao::searchFts(const std::string& query, int limit) {
     std::lock_guard<std::mutex> lock(db_.mutex());
     std::vector<core::SearchHit> hits;
-    if (query.empty()) return hits;
+    const std::string safeQuery = buildSafeFtsQuery(query);
+    if (safeQuery.empty()) return hits;
 
-    SQLite::Statement q(
-        db_.raw(),
-        "SELECT entity_type, entity_id, project_id, title, snippet(search_fts, 4, '[', ']', '...', 12) "
-        "FROM search_fts WHERE search_fts MATCH ?1 ORDER BY rank LIMIT ?2;"
-    );
-    q.bind(1, query + "*");
-    q.bind(2, limit);
-    while (q.executeStep()) {
-        hits.push_back({
-            q.getColumn(0).getString(),
-            q.getColumn(1).getInt64(),
-            q.getColumn(2).getInt64(),
-            q.getColumn(3).getString(),
-            q.getColumn(4).getString()
-        });
+    try {
+        SQLite::Statement q(
+            db_.raw(),
+            "SELECT entity_type, entity_id, project_id, title, snippet(search_fts, 4, '[', ']', '...', 12) "
+            "FROM search_fts WHERE search_fts MATCH ?1 ORDER BY rank LIMIT ?2;"
+        );
+        q.bind(1, safeQuery);
+        q.bind(2, limit);
+        while (q.executeStep()) {
+            hits.push_back({
+                q.getColumn(0).getString(),
+                q.getColumn(1).getInt64(),
+                q.getColumn(2).getInt64(),
+                q.getColumn(3).getString(),
+                q.getColumn(4).getString()
+            });
+        }
+    } catch (const std::exception& ex) {
+        spdlog::warn("FTS5 search failed for query '{}': {}", query, ex.what());
     }
     return hits;
 }

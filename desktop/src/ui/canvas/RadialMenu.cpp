@@ -14,10 +14,10 @@ RadialMenu::RadialMenu(QWidget* parent)
     setFixedSize(220, 220);
 
     sectors_ = {
-        {"add_sticky", "新增批注卡"},
-        {"connect_link", "关联连线"},
-        {"create_note", "锚定新笔记"},
-        {"toggle_inspector", "切换预览"},
+        {QString::fromLatin1(kActionAddSticky), QStringLiteral("新增批注卡")},
+        {QString::fromLatin1(kActionConnectLink), QStringLiteral("关联连线")},
+        {QString::fromLatin1(kActionCheckDrift), QStringLiteral("漂移巡检")},
+        {QString::fromLatin1(kActionToggleInspector), QStringLiteral("切换预览")},
     };
 }
 

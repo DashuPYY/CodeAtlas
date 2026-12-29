@@ -23,6 +23,7 @@ void FileWatcher::start() {
 
 void FileWatcher::stop() {
     if (!running_.exchange(false)) return;
+    queueCv_.notify_all();
     if (watcher_) {
         watcher_->removeWatch(watchId_);
         watcher_.reset();
@@ -47,21 +48,33 @@ void FileWatcher::handleFileAction(
     const auto rel = std::filesystem::relative(full, repoRoot_, ec).generic_string();
     if (ec || rel.empty()) return;
 
-    std::lock_guard<std::mutex> lock(queueMutex_);
-    pendingPaths_.insert(rel);
+    {
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        pendingPaths_.insert(rel);
+    }
+    queueCv_.notify_one();
 }
 
 void FileWatcher::flushLoop() {
+    std::unique_lock<std::mutex> lock(queueMutex_);
     while (running_.load()) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(350));
-        std::vector<std::string> batch;
-        {
-            std::lock_guard<std::mutex> lock(queueMutex_);
-            if (pendingPaths_.empty()) continue;
-            batch.assign(pendingPaths_.begin(), pendingPaths_.end());
-            pendingPaths_.clear();
-        }
+        queueCv_.wait(lock, [this]() {
+            return !running_.load() || !pendingPaths_.empty();
+        });
+        if (!running_.load()) break;
+
+        // Debounce burst file saves for 350ms while remaining instantly interruptible on stop()
+        queueCv_.wait_for(lock, std::chrono::milliseconds(350), [this]() {
+            return !running_.load();
+        });
+        if (!running_.load()) break;
+        if (pendingPaths_.empty()) continue;
+
+        std::vector<std::string> batch(pendingPaths_.begin(), pendingPaths_.end());
+        pendingPaths_.clear();
+        lock.unlock();
         eventBus_.publish(core::FileChangedBatchEvent{projectId_, std::move(batch)});
+        lock.lock();
     }
 }
 

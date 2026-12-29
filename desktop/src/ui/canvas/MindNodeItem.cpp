@@ -85,6 +85,7 @@ void MindNodeItem::setCollapsed(bool collapsed) {
     prepareGeometryChange();
     node_.isCollapsed = collapsed;
     update();
+    emit nodePositionPreviewChanged(node_.id);
 }
 
 QVariant MindNodeItem::itemChange(GraphicsItemChange change, const QVariant& value) {
@@ -92,14 +93,25 @@ QVariant MindNodeItem::itemChange(GraphicsItemChange change, const QVariant& val
         const QPointF p = value.toPointF();
         node_.posX = p.x();
         node_.posY = p.y();
-        emit nodeMoved(node_.id, p.x(), p.y());
+        emit nodePositionPreviewChanged(node_.id);
     }
     return QGraphicsObject::itemChange(change, value);
 }
 
 void MindNodeItem::mousePressEvent(QGraphicsSceneMouseEvent* event) {
+    dragStartPos_ = pos();
     emit nodeSelected(node_.id);
     QGraphicsObject::mousePressEvent(event);
+}
+
+void MindNodeItem::mouseReleaseEvent(QGraphicsSceneMouseEvent* event) {
+    QGraphicsObject::mouseReleaseEvent(event);
+    const QPointF endPos = pos();
+    if (endPos != dragStartPos_) {
+        node_.posX = endPos.x();
+        node_.posY = endPos.y();
+        emit nodePositionCommitted(node_.id, endPos.x(), endPos.y());
+    }
 }
 
 void MindNodeItem::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event) {
