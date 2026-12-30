@@ -2,16 +2,23 @@ import { useState } from 'react';
 import {
   Database,
   Download,
+  KeyRound,
+  Lock,
   Play,
+  RefreshCw,
   RotateCcw,
   Shield,
+  ShieldAlert,
+  ShieldCheck,
   Terminal,
 } from 'lucide-react';
 import {
   executeMcpTool,
+  MCP_TOOL_CATALOG,
   type McpToolExecutionResult,
   type McpToolName,
 } from '../core/graphEngine';
+import { generateSessionBearerToken } from '../core/knowledgeEngine';
 import type { McpPermission, WorkspaceState } from '../core/models';
 import { downloadTextFile } from '../core/storage';
 
@@ -26,67 +33,9 @@ interface ArchitectureSpecViewProps {
   onResetWorkspace: () => void;
 }
 
-const MCP_TOOLS: Array<{
-  id: McpToolName;
-  label: string;
-  mode: '读操作' | '写操作';
-  description: string;
-}> = [
-  {
-    id: 'explore_architecture',
-    label: 'explore_architecture',
-    mode: '读操作',
-    description: '返回 Leiden 子系统聚类、核心 God Nodes 与过期文档数量。',
-  },
-  {
-    id: 'get_symbol_impact',
-    label: 'get_symbol_impact',
-    mode: '读操作',
-    description: '计算指定代码符号的上游调用方、下游依赖与 90 天时间耦合。',
-  },
-  {
-    id: 'query_personal_notes',
-    label: 'query_personal_notes',
-    mode: '读操作',
-    description: '检索纯本地 Markdown Vault 笔记并提取 code:// 语义锚点。',
-  },
-  {
-    id: 'list_notes',
-    label: 'list_notes',
-    mode: '读操作',
-    description: '列出 doc/ 知识库全部文档路径、标题与最近更新时间。',
-  },
-  {
-    id: 'read_note',
-    label: 'read_note',
-    mode: '读操作',
-    description: '按相对路径读取知识库指定 .md 文档全文（含 YAML Frontmatter）。',
-  },
-  {
-    id: 'get_doc_context',
-    label: 'get_doc_context',
-    mode: '读操作',
-    description: '一键打包某篇文档绑定的源码文件范围、画布节点数与关联 Git Diff。',
-  },
-  {
-    id: 'run_release_checklist',
-    label: 'run_release_checklist',
-    mode: '读操作',
-    description: '运行发布/交接前巡检，返回文档漂移、漏改耦合、排期冲突与 Markdown 报告。',
-  },
-  {
-    id: 'upsert_review_card',
-    label: 'upsert_review_card',
-    mode: '写操作',
-    description: '向空间画布写入复盘卡片并压入 UndoStack（仅“可读写”模式允许）。',
-  },
-  {
-    id: 'write_note',
-    label: 'write_note',
-    mode: '写操作',
-    description: '向 doc/ 知识库安全写入或更新 .md 文档并自动同步语义锚点（仅“可读写”允许）。',
-  },
-];
+type SecurityScenarioId = 'valid_loopback' | 'dns_rebinding' | 'bad_token';
+
+const MCP_PORT = 17320;
 
 export function ArchitectureSpecView({
   state,
@@ -95,19 +44,24 @@ export function ArchitectureSpecView({
   onUndo,
   onResetWorkspace,
 }: ArchitectureSpecViewProps) {
-  const [selectedTool, setSelectedTool] = useState<McpToolName>('explore_architecture');
+  const [selectedTool, setSelectedTool] = useState<McpToolName>('inspect_symbol_context');
   const [targetSymbol, setTargetSymbol] = useState(
     'codelabe::engine::GitTracker::checkDrift'
   );
-  const [noteQuery, setNoteQuery] = useState('Git');
-  const [mdRelPath, setMdRelPath] = useState('主题/Git语义锚点防过期机制.md');
+  const [noteQuery, setNoteQuery] = useState('死锁');
+  const [mdRelPath, setMdRelPath] = useState('BOUNDARY.md');
   const [noteContent, setNoteContent] = useState(
-    '---\nbind_files:\n  - src/engine/GitTracker.cpp\n---\n\n# AI 巡检补充记录\n\n已核对 [checkDrift](code://codelabe::engine::GitTracker::checkDrift) 逻辑并记录交接要点。'
+    '---\nrole: hazard\nbind_files:\n  - src/engine/GitTracker.cpp\n---\n\n# AI 巡检补充记录\n\n已核对 [checkDrift](code://codelabe::engine::GitTracker::checkDrift) 逻辑并记录交接要点。'
   );
   const [cardTitle, setCardTitle] = useState('AI 架构巡检：补充 Git rename 防抖测试');
   const [cardSummary, setCardSummary] = useState(
     '由本机 MCP 写入，建议在 GitTracker::checkDrift 增加跨目录 rename 单元测试。'
   );
+  const [sessionToken, setSessionToken] = useState<string>(() =>
+    generateSessionBearerToken()
+  );
+  const [securityScenario, setSecurityScenario] =
+    useState<SecurityScenarioId>('valid_loopback');
   const [lastResult, setLastResult] = useState<McpToolExecutionResult | null>(null);
 
   const schemaTables = [
@@ -117,13 +71,45 @@ export function ArchitectureSpecView({
     { name: 'symbol_edges', desc: '静态调用与时间耦合边', count: state.symbolEdges.length },
     { name: 'canvas_nodes', desc: '空间画布节点与坐标', count: state.canvasNodes.length },
     { name: 'canvas_links', desc: '画布自由关系连线', count: state.canvasLinks.length },
-    { name: 'notes', desc: '本地 Markdown 笔记索引', count: state.notes.length },
+    { name: 'notes', desc: '本地 Markdown 笔记与抽象角色索引', count: state.notes.length },
     { name: 'note_anchors', desc: '笔记-符号语义锚点与过期标记', count: state.noteAnchors.length },
-    { name: 'search_fts', desc: 'FTS5 全局全文检索虚表', count: state.symbols.length + state.notes.length + state.sourceFiles.length },
+    {
+      name: 'search_fts',
+      desc: 'FTS5 双轨索引（CJK Bigram + 精确符号）',
+      count: state.symbols.length + state.notes.length + state.sourceFiles.length,
+    },
     { name: 'tasks', desc: '研发任务与 Git Branch/Tag', count: state.tasks.length },
     { name: 'task_dependencies', desc: '甘特图 FS 前后依赖表', count: state.taskDependencies.length },
     { name: 'inbox_items', desc: '案头排错收集箱暂存表', count: state.inboxItems.length },
   ];
+
+  const buildHttpHeadersForScenario = () => {
+    if (securityScenario === 'dns_rebinding') {
+      return {
+        host: `evil.attacker:${MCP_PORT}`,
+        origin: `http://evil.attacker:${MCP_PORT}`,
+        authorization: `Bearer ${sessionToken}`,
+        expectedPort: MCP_PORT,
+        expectedToken: sessionToken,
+      };
+    }
+    if (securityScenario === 'bad_token') {
+      return {
+        host: `127.0.0.1:${MCP_PORT}`,
+        origin: `http://127.0.0.1:${MCP_PORT}`,
+        authorization: 'Bearer unauthorized_token_sample',
+        expectedPort: MCP_PORT,
+        expectedToken: sessionToken,
+      };
+    }
+    return {
+      host: `127.0.0.1:${MCP_PORT}`,
+      origin: `http://127.0.0.1:${MCP_PORT}`,
+      authorization: `Bearer ${sessionToken}`,
+      expectedPort: MCP_PORT,
+      expectedToken: sessionToken,
+    };
+  };
 
   const handleRunMcp = () => {
     const args: Record<string, string> = {
@@ -141,7 +127,8 @@ export function ArchitectureSpecView({
       selectedTool,
       args,
       state.mcpPermission,
-      state
+      state,
+      buildHttpHeadersForScenario()
     );
     setLastResult(result);
 
@@ -153,16 +140,19 @@ export function ArchitectureSpecView({
     }
   };
 
+  const maskedToken = `${sessionToken.slice(0, 8)}••••••••${sessionToken.slice(-4)}`;
+  const activeScenarioHeaders = buildHttpHeadersForScenario();
+
   return (
     <main className="flex-1 overflow-y-auto bg-slate-50 dark:bg-slate-950">
       <div className="max-w-[1280px] mx-auto px-4 lg:px-8 py-6 space-y-6">
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
           <div className="space-y-1">
             <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              本机 MCP 沙盒与 SQLite Schema 规范
+              本机安全 MCP 沙盒与 SQLite Schema 规范
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400">
-              验证 127.0.0.1 本机 JSON-RPC 2.0 三档权限隔离与 UndoStack 回退机制，并查看 12 张本地核心表实时状态。
+              验证 Streamable HTTP 抗 DNS 重绑定（固定回环 Host/Origin 白名单）、高熵 Bearer 令牌、2026 ToolAnnotations 与 _meta 新鲜度信封。
             </p>
           </div>
 
@@ -201,7 +191,7 @@ export function ArchitectureSpecView({
               <div className="flex items-center gap-2">
                 <Shield className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  本机 MCP Server (127.0.0.1 HTTP/SSE)
+                  Streamable HTTP MCP (127.0.0.1:{MCP_PORT})
                 </h2>
               </div>
 
@@ -233,15 +223,107 @@ export function ArchitectureSpecView({
               </div>
             </div>
 
-            {/* Tool Selection */}
+            {/* Anti-DNS-Rebinding + Session Bearer Token Guard */}
+            <div
+              data-testid="mcp-security-guard"
+              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-3.5 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  <Lock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>本机安全防线（Host/Origin 固定回环白名单 + Bearer 令牌）</span>
+                </div>
+                <div className="flex items-center gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                  <KeyRound className="w-3 h-3" />
+                  <span>{maskedToken}</span>
+                  <button
+                    type="button"
+                    onClick={() => setSessionToken(generateSessionBearerToken())}
+                    className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-0.5 cursor-pointer font-sans"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    轮换令牌
+                  </button>
+                </div>
+              </div>
+
+              <div
+                role="group"
+                aria-label="安全验证场景切换"
+                className="grid grid-cols-1 sm:grid-cols-3 gap-1.5"
+              >
+                <button
+                  type="button"
+                  onClick={() => setSecurityScenario('valid_loopback')}
+                  className={`px-2.5 py-1.5 rounded-lg border text-left text-xs transition-colors cursor-pointer ${
+                    securityScenario === 'valid_loopback'
+                      ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 font-medium'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  <div className="flex items-center gap-1">
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span>正常本机请求</span>
+                  </div>
+                  <div className="text-[10px] font-mono opacity-80 mt-0.5">
+                    127.0.0.1 + 有效令牌
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSecurityScenario('dns_rebinding')}
+                  className={`px-2.5 py-1.5 rounded-lg border text-left text-xs transition-colors cursor-pointer ${
+                    securityScenario === 'dns_rebinding'
+                      ? 'border-red-500 bg-red-50/70 dark:bg-red-950/40 text-red-700 dark:text-red-300 font-medium'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  <div className="flex items-center gap-1">
+                    <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                    <span>模拟 DNS 重绑定</span>
+                  </div>
+                  <div className="text-[10px] font-mono opacity-80 mt-0.5">
+                    evil.attacker → 403
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSecurityScenario('bad_token')}
+                  className={`px-2.5 py-1.5 rounded-lg border text-left text-xs transition-colors cursor-pointer ${
+                    securityScenario === 'bad_token'
+                      ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 font-medium'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  <div className="flex items-center gap-1">
+                    <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                    <span>模拟无效令牌</span>
+                  </div>
+                  <div className="text-[10px] font-mono opacity-80 mt-0.5">
+                    Bearer 校验失败 → 401
+                  </div>
+                </button>
+              </div>
+
+              <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-3 gap-y-1">
+                <span>Host: {activeScenarioHeaders.host}</span>
+                <span>Origin: {activeScenarioHeaders.origin}</span>
+              </div>
+            </div>
+
+            {/* Tool Selection with 2026 ToolAnnotations */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {MCP_TOOLS.map((tool) => {
-                const active = selectedTool === tool.id;
+              {MCP_TOOL_CATALOG.map((tool) => {
+                const active = selectedTool === tool.name;
+                const hiddenInReadonly =
+                  tool.requiresWrite && state.mcpPermission !== 'readwrite';
                 return (
                   <button
-                    key={tool.id}
+                    key={tool.name}
                     type="button"
-                    onClick={() => setSelectedTool(tool.id)}
+                    onClick={() => setSelectedTool(tool.name)}
                     className={`text-left p-3 rounded-lg border transition-colors cursor-pointer ${
                       active
                         ? 'border-blue-600 dark:border-blue-400 bg-blue-50/50 dark:bg-blue-950/40'
@@ -249,22 +331,33 @@ export function ArchitectureSpecView({
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold font-mono text-slate-900 dark:text-slate-100">
-                        {tool.label}
+                      <span className="text-xs font-semibold font-mono text-slate-900 dark:text-slate-100 truncate">
+                        {tool.name}
                       </span>
                       <span
-                        className={`text-[11px] font-medium ${
-                          tool.mode === '写操作'
-                            ? 'text-amber-600 dark:text-amber-400'
-                            : 'text-slate-500 dark:text-slate-400'
+                        className={`text-[11px] font-medium shrink-0 ${
+                          tool.requiresWrite
+                            ? hiddenInReadonly
+                              ? 'text-slate-400 dark:text-slate-500'
+                              : 'text-amber-600 dark:text-amber-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
                         }`}
                       >
-                        {tool.mode}
+                        {tool.requiresWrite
+                          ? hiddenInReadonly
+                            ? '写 · 只读隐藏'
+                            : '可撤销写'
+                          : '只读'}
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                      {tool.description}
+                      {tool.summary}
                     </p>
+                    <div className="mt-1.5 text-[10px] font-mono text-slate-400 dark:text-slate-500">
+                      readOnly:{String(tool.annotations.readOnlyHint)} · destructive:
+                      {String(tool.annotations.destructiveHint)} · openWorld:
+                      {String(tool.annotations.openWorldHint)}
+                    </div>
                   </button>
                 );
               })}
@@ -272,7 +365,8 @@ export function ArchitectureSpecView({
 
             {/* Contextual Tool Arguments */}
             <div className="space-y-3 pt-1">
-              {(selectedTool === 'get_symbol_impact' ||
+              {(selectedTool === 'inspect_symbol_context' ||
+                selectedTool === 'get_symbol_impact' ||
                 selectedTool === 'upsert_review_card') && (
                 <div className="space-y-1">
                   <label
@@ -304,7 +398,7 @@ export function ArchitectureSpecView({
                     htmlFor="mcp-note-query"
                     className="text-xs font-medium text-slate-600 dark:text-slate-400"
                   >
-                    检索关键词
+                    双轨检索关键词（支持“死锁”“红线”等双字中文与 C++ 符号）
                   </label>
                   <input
                     id="mcp-note-query"
@@ -360,7 +454,7 @@ export function ArchitectureSpecView({
                     htmlFor="mcp-note-content"
                     className="text-xs font-medium text-slate-600 dark:text-slate-400"
                   >
-                    Markdown 写入正文（含 YAML bind_files）
+                    Markdown 写入正文（含 YAML role / bind_files）
                   </label>
                   <textarea
                     id="mcp-note-content"
@@ -429,28 +523,45 @@ export function ArchitectureSpecView({
               </div>
             </div>
 
-            {/* JSON-RPC Response Viewer */}
+            {/* JSON-RPC Response Viewer with _meta Freshness Envelope */}
             {lastResult && (
               <div
                 data-testid="mcp-result-box"
-                className={`rounded-xl border p-4 space-y-2 ${
+                className={`rounded-xl border p-4 space-y-2.5 ${
                   lastResult.ok
                     ? 'border-emerald-200 dark:border-emerald-900 bg-emerald-50/40 dark:bg-emerald-950/20'
                     : 'border-red-200 dark:border-red-900 bg-red-50/40 dark:bg-red-950/20'
                 }`}
               >
-                <div className="flex items-center justify-between text-xs font-medium">
+                <div className="flex items-center justify-between gap-2 text-xs font-medium">
                   <span className="flex items-center gap-1.5 text-slate-900 dark:text-slate-100">
-                    <Terminal className="w-3.5 h-3.5" />
+                    <Terminal className="w-3.5 h-3.5 shrink-0" />
                     {lastResult.message}
                   </span>
-                  <span className="font-mono tabular-nums text-slate-500">
+                  <span className="font-mono tabular-nums text-slate-500 shrink-0">
                     HTTP {lastResult.code}
                   </span>
                 </div>
+
+                {lastResult._meta && (
+                  <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400 flex flex-wrap gap-x-3 gap-y-1">
+                    <span>commit: {lastResult._meta.indexed_commit}</span>
+                    <span>staleness: {lastResult._meta.staleness}</span>
+                    <span>redline_violations: {lastResult._meta.redline_violations}</span>
+                    <span>drifted_anchors: {lastResult._meta.drifted_anchors}</span>
+                  </div>
+                )}
+
                 {lastResult.payload !== undefined && (
-                  <pre className="p-3 rounded-lg bg-slate-900 text-slate-100 text-[11px] font-mono overflow-x-auto leading-relaxed">
-                    {JSON.stringify(lastResult.payload, null, 2)}
+                  <pre className="p-3 rounded-lg bg-slate-900 text-slate-100 text-[11px] font-mono overflow-x-auto max-h-80 leading-relaxed">
+                    {JSON.stringify(
+                      {
+                        _meta: lastResult._meta,
+                        result: lastResult.payload,
+                      },
+                      null,
+                      2
+                    )}
                   </pre>
                 )}
               </div>
@@ -466,7 +577,7 @@ export function ArchitectureSpecView({
               <div className="flex items-center gap-2">
                 <Database className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  schema_v1.sql 核心数据表 (WAL + FTS5)
+                  schema_v1.sql 核心数据表 (WAL + CJK FTS5)
                 </h2>
               </div>
               <span className="text-xs font-mono tabular-nums text-slate-500">

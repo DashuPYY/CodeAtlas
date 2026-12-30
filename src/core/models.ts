@@ -194,6 +194,16 @@ export interface UndoEntry {
   };
 }
 
+export type DocumentRole =
+  | 'constraint'
+  | 'verification'
+  | 'hazard'
+  | 'task_source'
+  | 'topic_board'
+  | 'general';
+
+export type DocRolePresetId = 'personal_doc' | 'oss_adr';
+
 export interface WorkspaceState {
   activeProjectId: string;
   projects: Project[];
@@ -212,5 +222,8 @@ export interface WorkspaceState {
   fileDiffs: FileDiffEntry[];
   workingTreeFiles: Record<string, string[]>;
   mcpPermission: McpPermission;
+  docRolePreset?: DocRolePresetId;
+  docRoleOverrides?: Record<string, DocumentRole>;
   undoStack: UndoEntry[];
 }
+

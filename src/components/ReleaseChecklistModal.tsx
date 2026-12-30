@@ -28,6 +28,8 @@ interface ReleaseChecklistModalProps {
 
 const CATEGORY_LABEL: Record<ChecklistFinding['category'], string> = {
   doc_drift: '文档漂移',
+  redline: '架构红线',
+  verification: '验证绿盾',
   coupling: '耦合同步',
   milestone: '里程碑排期',
   inbox: '排错收集箱',

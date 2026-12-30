@@ -219,6 +219,8 @@ export function createInitialWorkspaceState(): WorkspaceState {
   return {
     activeProjectId: 'proj-codelabe',
     mcpPermission: 'readonly',
+    docRolePreset: 'personal_doc',
+    docRoleOverrides: {},
     undoStack: [],
     projects: [
       {
@@ -643,8 +645,8 @@ export function createInitialWorkspaceState(): WorkspaceState {
         targetFileId: 'file-ts-parser',
         targetSymbolId: 'sym-ts-parse',
         clusterId: 1,
-        posX: 60,
-        posY: 70,
+        posX: 56,
+        posY: 40,
         isPinned: true,
         isCollapsed: false,
         topicGroup: 'AST 增量建图链路',
@@ -660,8 +662,8 @@ export function createInitialWorkspaceState(): WorkspaceState {
         targetSymbolId: 'sym-git-drift',
         noteId: 'note-drift-design',
         clusterId: 1,
-        posX: 60,
-        posY: 255,
+        posX: 56,
+        posY: 278,
         isPinned: true,
         isCollapsed: false,
         topicGroup: 'Git 文档防过期检测',
@@ -676,8 +678,8 @@ export function createInitialWorkspaceState(): WorkspaceState {
         targetFileId: 'file-cluster',
         targetSymbolId: 'sym-cluster-leiden',
         clusterId: 1,
-        posX: 60,
-        posY: 440,
+        posX: 56,
+        posY: 518,
         isPinned: false,
         isCollapsed: true,
         topicGroup: 'AST 增量建图链路',
@@ -693,8 +695,8 @@ export function createInitialWorkspaceState(): WorkspaceState {
         targetSymbolId: 'sym-graph-dao',
         noteId: 'note-sqlite-wal',
         clusterId: 2,
-        posX: 390,
-        posY: 120,
+        posX: 388,
+        posY: 96,
         isPinned: true,
         isCollapsed: false,
         topicGroup: 'AST 增量建图链路',
@@ -710,8 +712,8 @@ export function createInitialWorkspaceState(): WorkspaceState {
         targetSymbolId: 'sym-vault-mgr',
         noteId: 'note-drift-design',
         clusterId: 2,
-        posX: 390,
-        posY: 325,
+        posX: 388,
+        posY: 316,
         isPinned: false,
         isCollapsed: false,
         topicGroup: 'Git 文档防过期检测',
@@ -728,7 +730,7 @@ export function createInitialWorkspaceState(): WorkspaceState {
         noteId: 'note-mcp-undo',
         clusterId: 3,
         posX: 720,
-        posY: 120,
+        posY: 96,
         isPinned: true,
         isCollapsed: false,
         topicGroup: '本机 MCP 写操作回退',
@@ -744,7 +746,7 @@ export function createInitialWorkspaceState(): WorkspaceState {
         targetSymbolId: 'sym-mindmap-zoom',
         clusterId: 3,
         posX: 720,
-        posY: 325,
+        posY: 316,
         isPinned: false,
         isCollapsed: false,
         topicGroup: '本机 MCP 写操作回退',
@@ -921,17 +923,146 @@ bind_files:
 - 发版前请先运行顶部工具栏的 **「发布巡检」**，确认无阻断项后再追加巡检报告到本文档末尾。`,
       },
       {
+        id: 'note-boundary',
+        projectId: 'proj-codelabe',
+        mdRelPath: 'BOUNDARY.md',
+        title: '架构分层边界与红线约束 (BOUNDARY)',
+        tags: ['架构', '红线'],
+        updatedAt: '2026-12-29 14:40',
+        content: `---
+role: constraint
+bind_files:
+  - src/engine/ClusterEngine.cpp
+  - src/ui/canvas/MindMapView.cpp
+  - src/storage/GraphDao.cpp
+---
+
+# 架构边界红线（可执行规则）
+
+CodeLabe 内核会实时解析下列声明式约束并与画布真实调用边碰撞：
+
+- \`engine -> !ui\` : 分析引擎层禁止直接反向调用 UI 视图层，须通过事件信号或 DTO 解耦
+- \`storage -> !ui\` : 持久化与索引层禁止反向依赖 UI 组件
+- \`storage -> !mcp\` : 存储层禁止耦合 MCP 传输协议
+
+> 巡检提示：当前 \`ClusterEngine::runLeiden\` 直接调用 \`MindMapView::updateSemanticZoom\` 已触发 \`engine -> !ui\` 红线，需在下个迭代改为信号派发。`,
+      },
+      {
+        id: 'note-verify-git',
+        projectId: 'proj-codelabe',
+        mdRelPath: '验证记录/2026-12-28-Git漂移与重命名实测.md',
+        title: 'Git 漂移检测与文件重命名自愈实测',
+        tags: ['实测', 'Git'],
+        updatedAt: '2026-12-28 20:10',
+        content: `---
+bind_files:
+  - src/engine/GitTracker.cpp
+bind_symbols:
+  - codelabe::engine::GitTracker::checkDrift
+---
+
+# Git 漂移与重命名实测结论
+
+- 被测符号：[GitTracker::checkDrift](code://codelabe::engine::GitTracker::checkDrift)
+- 实测环境：macOS arm64 + libgit2 1.8，2,400 个 C++ 文件重命名与行号偏移测试通过。
+- 注意：一旦 \`GitTracker::checkDrift\` 函数体实质变更，本验证记录绿盾将自动击穿并转为琥珀告警。`,
+      },
+      {
+        id: 'note-verify-sqlite',
+        projectId: 'proj-codelabe',
+        mdRelPath: '验证记录/2026-12-27-SQLite并发压测.md',
+        title: 'SQLite WAL 事务与 FTS5 双字检索压测',
+        tags: ['实测', 'SQLite'],
+        updatedAt: '2026-12-27 19:30',
+        content: `---
+bind_files:
+  - src/storage/GraphDao.cpp
+bind_symbols:
+  - codelabe::storage::GraphDao::upsertFileGraph
+---
+
+# SQLite WAL + CJK Bigram FTS5 压测结论
+
+- 被测符号：[GraphDao::upsertFileGraph](code://codelabe::storage::GraphDao::upsertFileGraph)
+- 实测结果：5,000 符号批量写入事务耗时 42 ms；双字中文（“死锁”“红线”“画布”）召回率 100%，零静默漏检。`,
+      },
+      {
+        id: 'note-hazard-pitfalls',
+        projectId: 'proj-codelabe',
+        mdRelPath: '问题记录.md',
+        title: '高频踩坑与雷区记录（ASan / 死锁 / 重命名）',
+        tags: ['踩坑', 'ASan', '死锁'],
+        updatedAt: '2026-12-29 12:30',
+        content: `---
+bind_files:
+  - src/engine/TreeSitterParser.cpp
+  - src/engine/GitTracker.cpp
+bind_symbols:
+  - codelabe::engine::TreeSitterParser::parseFile
+  - codelabe::engine::GitTracker::checkDrift
+---
+
+# 历史踩坑与雷区卡
+
+- **ASan 析构死锁与悬垂指针**：在 [TreeSitterParser::parseFile](code://codelabe::engine::TreeSitterParser::parseFile) 中，严禁先于 \`TSTreeCursor\` 调用 \`ts_tree_delete\`，否则多线程增量解析会触发 heap-use-after-free。
+- **重命名窗口死锁防线**：在 [GitTracker::checkDrift](code://codelabe::engine::GitTracker::checkDrift) 刷新大仓库 diff 时，严禁在持有 SQLite 写事务锁期间回调 libgit2 磁盘 I/O，避免双锁死锁。`,
+      },
+      {
+        id: 'note-current-tasks',
+        projectId: 'proj-codelabe',
+        mdRelPath: '当前任务.md',
+        title: '当前迭代任务源 (TaskSource)',
+        tags: ['任务', '里程碑'],
+        updatedAt: '2026-12-29 14:45',
+        content: `---
+bind_files:
+  - src/mcp/McpServer.cpp
+  - src/storage/GraphDao.cpp
+---
+
+# 当前任务清单
+
+- [x] Tree-sitter C++20 符号与 body_hash 解析器 @branch:feat/ts-cpp-parser @tag:v0.1.0-alpha
+- [ ] libgit2 增量 Diff 与 Doc-Drift 标黄引擎 @branch:feat/libgit2-drift @due:2026-12-31
+- [ ] 本机 MCP 抗 DNS 重绑定 + Bearer 令牌安全加固 @branch:feat/mcp-undo-stack @tag:v0.2.0-rc1
+- [ ] Leiden 子系统聚类与 90 天时间耦合热力图 @branch:feat/leiden-heatmap @due:2027-01-09`,
+      },
+      {
+        id: 'note-v2-blueprint',
+        projectId: 'proj-codelabe',
+        mdRelPath: '开发计划/v2.0-活体知识库与安全MCP演进蓝图.md',
+        title: 'v2.0 演进蓝图：活体知识库与安全本机 MCP',
+        tags: ['开发计划', 'v2.0', 'MCP'],
+        updatedAt: '2026-12-29 14:55',
+        content: `---
+role: topic_board
+bind_files:
+  - src/mcp/McpServer.cpp
+  - src/storage/GraphDao.cpp
+  - src/engine/GitTracker.cpp
+---
+
+# CodeLabe v2.0 演进蓝图
+
+1. **五类抽象文档角色**：\`Constraint\`（架构红线）、\`Verification\`（验证绿盾）、\`Hazard\`（雷区卡）、\`TaskSource\`（任务源）、\`TopicBoard\`（专题画布），零侵入适配 \`doc/\` 与 \`docs/adr\`。
+2. **CJK 重叠双字 + 精确符号双轨检索**：解决 SQLite FTS5 搜索“死锁”“红线”“画布”与 \`C++\` 符号漏检。
+3. **本机安全 MCP**：强制固定回环 Host/Origin 白名单防 DNS 重绑定（HTTP 403）+ 高熵 Bearer 令牌（HTTP 401）+ 2026 \`ToolAnnotations\` + \`_meta\` 新鲜度信封。`,
+      },
+      {
         id: 'note-index',
         projectId: 'proj-codelabe',
         mdRelPath: 'Index.md',
         title: '知识库总目录 (Index)',
         tags: ['目录'],
-        updatedAt: '2026-12-29 14:25',
+        updatedAt: '2026-12-29 14:55',
         content: `# CodeLabe 知识库总目录
 
+- **架构红线**：\`BOUNDARY.md\`
+- **验证记录**：\`验证记录/2026-12-28-Git漂移与重命名实测.md\`、\`验证记录/2026-12-27-SQLite并发压测.md\`
+- **踩坑雷区**：\`问题记录.md\`
+- **当前任务**：\`当前任务.md\`
 - **主题架构**：\`主题/Git语义锚点防过期机制.md\`、\`主题/SQLite-WAL与FTS5调优.md\`、\`主题/本机MCP三档权限规范.md\`
-- **开发计划**：\`开发计划/迭代需求-时间线与发布巡检及画布折叠.md\`
-- **开发记录**：\`开发记录/2026-12-28-架构与索引联调.md\`
+- **开发计划**：\`开发计划/v2.0-活体知识库与安全MCP演进蓝图.md\`、\`开发计划/迭代需求-时间线与发布巡检及画布折叠.md\`
 - **发版交接**：\`交接.md\``,
       },
       {
@@ -998,6 +1129,29 @@ bind_files:
         anchoredCommit: '9f3c2a1',
         anchoredBodyHash: hashMcp,
         isDrifted: false,
+      },
+      {
+        id: 'anchor-verify-sqlite',
+        noteId: 'note-verify-sqlite',
+        symbolId: 'sym-graph-dao',
+        fileId: 'file-graph-dao',
+        anchoredQname: 'codelabe::storage::GraphDao::upsertFileGraph',
+        anchoredCommit: '9f3c2a1',
+        anchoredBodyHash: hashGraphDao,
+        isDrifted: false,
+      },
+      {
+        id: 'anchor-verify-git',
+        noteId: 'note-verify-git',
+        symbolId: 'sym-git-drift',
+        fileId: 'file-git-tracker',
+        anchoredQname: 'codelabe::engine::GitTracker::checkDrift',
+        anchoredCommit: '7c10e44',
+        anchoredBodyHash: hashGitTrackerOld,
+        isDrifted: true,
+        driftSummary: 'GitTracker::checkDrift 函数体变更，原重命名与漂移实测结论已被击穿',
+        previousSnippet: GIT_TRACKER_OLD_BODY,
+        currentSnippet: GIT_TRACKER_CPP,
       },
       {
         id: 'anchor-edge-cpp',

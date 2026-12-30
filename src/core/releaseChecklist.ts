@@ -1,4 +1,8 @@
 import { detectGanttConflicts } from './ganttEngine';
+import {
+  evaluateArchitectureRedlines,
+  evaluateVerificationShields,
+} from './knowledgeEngine';
 import type {
   CanvasNode,
   Note,
@@ -12,7 +16,7 @@ export type ChecklistSeverity = 'pass' | 'warning' | 'error';
 export interface ChecklistFinding {
   id: string;
   severity: ChecklistSeverity;
-  category: 'doc_drift' | 'coupling' | 'milestone' | 'inbox';
+  category: 'doc_drift' | 'redline' | 'verification' | 'coupling' | 'milestone' | 'inbox';
   title: string;
   detail: string;
   targetNoteId?: string;
@@ -335,6 +339,56 @@ export function evaluateReleaseChecklist(
       category: 'doc_drift',
       title: '知识库文档与代码锚点全部同步',
       detail: '未发现过期的函数或类 AST 语义哈希偏差。',
+    });
+  }
+
+  // 1b. Executable Architecture Redlines check
+  const redlineEval = evaluateArchitectureRedlines(state, projectId);
+  if (redlineEval.violations.length > 0) {
+    for (const v of redlineEval.violations) {
+      findings.push({
+        id: `redline-${v.id}`,
+        severity: 'error',
+        category: 'redline',
+        title: `架构红线越界 (${v.ruleText})：${v.srcQname.split('::').slice(-2).join('::')}`,
+        detail: `${v.srcQname} -> ${v.dstQname} 违反 ${v.sourceNotePath}（${v.rationale}）`,
+        targetNoteId: v.sourceNoteId,
+        targetSymbolId: v.srcSymbolId,
+      });
+    }
+  } else if (redlineEval.rules.length > 0) {
+    findings.push({
+      id: 'pass-redline',
+      severity: 'pass',
+      category: 'redline',
+      title: `架构红线校验通过（${redlineEval.rules.length} 条约束）`,
+      detail: '未发现违反 BOUNDARY / Constraint 声明的跨层依赖。',
+    });
+  }
+
+  // 1c. Verification Shield Breach check
+  const shields = Object.values(evaluateVerificationShields(state, projectId));
+  const breachedShields = shields.filter((s) => s.status === 'breached');
+  if (breachedShields.length > 0) {
+    for (const b of breachedShields) {
+      const sym = symbolById.get(b.symbolId);
+      findings.push({
+        id: `verify-breach-${b.symbolId}`,
+        severity: 'warning',
+        category: 'verification',
+        title: `验证绿盾已被击穿：${sym?.shortName || b.symbolId}`,
+        detail: `关联验证记录「${b.noteTitles.join('、')}」因底层函数体改动失效（${b.breachReason || '需重新实测'}）。`,
+        targetNoteId: b.noteIds[0],
+        targetSymbolId: b.symbolId,
+      });
+    }
+  } else if (shields.length > 0) {
+    findings.push({
+      id: 'pass-verification',
+      severity: 'pass',
+      category: 'verification',
+      title: `实测验证绿盾完整（${shields.length} 个核心符号）`,
+      detail: '所有受验证记录覆盖的符号均与锚定哈希一致。',
     });
   }
 

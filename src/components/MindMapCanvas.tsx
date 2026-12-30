@@ -17,12 +17,20 @@ import {
   PanelRight,
   Plus,
   Search,
+  ShieldAlert,
+  ShieldCheck,
+  ShieldOff,
   StickyNote,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { getDriftedAnchorForSymbol } from '../core/graphEngine';
+import type {
+  HazardScarInfo,
+  RedlineViolation,
+  VerificationShieldInfo,
+} from '../core/knowledgeEngine';
 import type {
   CanvasNode,
   SemanticZoomLevel,
@@ -43,6 +51,11 @@ interface MindMapCanvasProps {
   activeTopic: string;
   zoomLevel: SemanticZoomLevel;
   heatmapMode: boolean;
+  scarMode: boolean;
+  redlineMode: boolean;
+  redlineViolations: RedlineViolation[];
+  verificationShields: Record<string, VerificationShieldInfo>;
+  hazardScars: Record<string, HazardScarInfo>;
   inspectorOpen: boolean;
   radialMenuOpen: boolean;
   docScope: ActiveDocScope | null;
@@ -52,6 +65,8 @@ interface MindMapCanvasProps {
   onSelectNode: (nodeId: string) => void;
   onChangeZoomLevel: (level: SemanticZoomLevel) => void;
   onToggleHeatmap: () => void;
+  onToggleScarMode: () => void;
+  onToggleRedlineMode: () => void;
   onToggleInspector: () => void;
   onToggleRadialMenu: (open?: boolean) => void;
   onMoveNode: (nodeId: string, posX: number, posY: number) => void;
@@ -81,6 +96,11 @@ export function MindMapCanvas({
   activeTopic,
   zoomLevel,
   heatmapMode,
+  scarMode,
+  redlineMode,
+  redlineViolations,
+  verificationShields,
+  hazardScars,
   inspectorOpen,
   radialMenuOpen,
   docScope,
@@ -90,6 +110,8 @@ export function MindMapCanvas({
   onSelectNode,
   onChangeZoomLevel,
   onToggleHeatmap,
+  onToggleScarMode,
+  onToggleRedlineMode,
   onToggleInspector,
   onToggleRadialMenu,
   onMoveNode,
@@ -401,6 +423,11 @@ export function MindMapCanvas({
     };
   };
 
+  const redlineByEdgeId = useMemo(
+    () => new Map(redlineViolations.map((v) => [v.edgeId, v])),
+    [redlineViolations]
+  );
+
   // Build renderable edges for SVG layer (with auto-rerouting across collapsed cluster groups!)
   const renderedEdges: Array<{
     id: string;
@@ -412,6 +439,7 @@ export function MindMapCanvas({
     isDashed: boolean;
     stroke: string;
     isTemporal: boolean;
+    isRedline: boolean;
     isHighlighted: boolean;
     isDimmed: boolean;
   }> = [];
@@ -430,6 +458,7 @@ export function MindMapCanvas({
         isDashed: false,
         stroke: '#64748B',
         isTemporal: false,
+        isRedline: false,
         isHighlighted: false,
         isDimmed: false,
       });
@@ -457,6 +486,8 @@ export function MindMapCanvas({
       const x2 = srcBox.x > dstBox.x ? dstBox.x + dstBox.w : dstBox.x;
       const y2 = dstBox.y + dstBox.h / 2;
       const isTemporal = edge.edgeKind === 'TEMPORAL_COUPLE';
+      const violation = redlineMode ? redlineByEdgeId.get(edge.id) : undefined;
+      const isRedline = Boolean(violation);
       const touchesSelected =
         Boolean(selectedNode?.targetSymbolId) &&
         (edge.srcSymbolId === selectedNode?.targetSymbolId ||
@@ -468,9 +499,11 @@ export function MindMapCanvas({
         y1,
         x2,
         y2,
-        label: edge.label,
-        isDashed: edge.confidence === 'INFERRED' || isTemporal,
-        stroke: isTemporal
+        label: violation ? `越界红线 · ${violation.ruleText}` : edge.label,
+        isDashed: isRedline || edge.confidence === 'INFERRED' || isTemporal,
+        stroke: isRedline
+          ? '#DC2626'
+          : isTemporal
           ? '#DC2626'
           : edge.edgeKind === 'CONTRACT_BRIDGE'
           ? '#0F766E'
@@ -478,8 +511,15 @@ export function MindMapCanvas({
           ? '#2563EB'
           : '#64748B',
         isTemporal,
-        isHighlighted: touchesSelected,
-        isDimmed: Boolean(docScope && docScope.nodeIds.length > 0 && !(docScopeNodeSet.has(srcNode.id) && docScopeNodeSet.has(dstNode.id))),
+        isRedline,
+        isHighlighted: isRedline || touchesSelected,
+        isDimmed:
+          (scarMode && !isRedline) ||
+          Boolean(
+            docScope &&
+              docScope.nodeIds.length > 0 &&
+              !(docScopeNodeSet.has(srcNode.id) && docScopeNodeSet.has(dstNode.id))
+          ),
       });
     }
 
@@ -497,8 +537,9 @@ export function MindMapCanvas({
         isDashed: link.isDashed,
         stroke: link.colorHex || '#64748B',
         isTemporal: false,
+        isRedline: false,
         isHighlighted: false,
-        isDimmed: false,
+        isDimmed: scarMode,
       });
     }
   }
@@ -510,9 +551,9 @@ export function MindMapCanvas({
       aria-label="空间代码导图工作区"
       className="flex-1 min-w-0 flex flex-col h-full bg-slate-50 dark:bg-slate-950 relative overflow-hidden"
     >
-      {/* Workspace Toolbar — Cleanly wrapping without horizontal clipping */}
-      <div className="px-3 py-2 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-1.5 z-10">
-        <div className="flex flex-wrap items-center gap-1.5">
+      {/* Workspace Toolbar — Single-row compact controls at desktop width */}
+      <div className="px-2.5 py-2 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-1 z-10">
+        <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={onOpenMobileSidebar}
@@ -530,9 +571,9 @@ export function MindMapCanvas({
           >
             {(
               [
-                { id: 'architecture', label: '架构层' },
-                { id: 'module', label: '模块层' },
-                { id: 'symbol', label: '符号层' },
+                { id: 'architecture', label: '架构' },
+                { id: 'module', label: '模块' },
+                { id: 'symbol', label: '符号' },
               ] as Array<{ id: SemanticZoomLevel; label: string }>
             ).map((lvl) => (
               <button
@@ -567,13 +608,14 @@ export function MindMapCanvas({
             className="px-2 py-1 text-[11px] font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <LayoutGrid className="w-3.5 h-3.5" />
-            整理布局
+            布局
           </button>
 
           {/* Collapse / Expand Clusters */}
           <button
             type="button"
             onClick={hasCollapsedClusters ? onExpandAllClusters : onCollapseAllClusters}
+            title={hasCollapsedClusters ? '展开所有已折叠集群' : '按集群折叠画布节点'}
             className={`px-2 py-1 text-[11px] font-medium rounded-lg border transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
               hasCollapsedClusters
                 ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-300 dark:border-blue-700 text-blue-700 dark:text-blue-300'
@@ -583,12 +625,12 @@ export function MindMapCanvas({
             {hasCollapsedClusters ? (
               <>
                 <FolderOpen className="w-3.5 h-3.5" />
-                全部展开
+                展开
               </>
             ) : (
               <>
                 <FolderArchive className="w-3.5 h-3.5" />
-                按集群折叠
+                折叠
               </>
             )}
           </button>
@@ -598,6 +640,7 @@ export function MindMapCanvas({
             type="button"
             onClick={onToggleHeatmap}
             aria-pressed={heatmapMode}
+            title="切换 90 天 Git 提交热力图"
             className={`px-2 py-1 text-[11px] font-medium rounded-lg border transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
               heatmapMode
                 ? 'bg-red-50 dark:bg-red-950/50 border-red-300 dark:border-red-800 text-red-700 dark:text-red-300'
@@ -605,13 +648,53 @@ export function MindMapCanvas({
             }`}
           >
             <Flame className="w-3.5 h-3.5" />
-            热力图
+            热力
+          </button>
+
+          {/* Scar Mode (雷区滤镜) Toggle */}
+          <button
+            type="button"
+            onClick={onToggleScarMode}
+            aria-pressed={scarMode}
+            aria-label="雷区滤镜"
+            title="雷区滤镜（Scar Mode）：淡化常规调用，高亮挂载历史踩坑卡的核心节点"
+            className={`px-2 py-1 text-[11px] font-medium rounded-lg border transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+              scarMode
+                ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-400 dark:border-amber-700 text-amber-800 dark:text-amber-300'
+                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <ShieldAlert className="w-3.5 h-3.5" />
+            雷区
+          </button>
+
+          {/* Executable Architecture Redline Toggle */}
+          <button
+            type="button"
+            onClick={onToggleRedlineMode}
+            aria-pressed={redlineMode}
+            aria-label="架构红线"
+            title="可执行架构红线：将 BOUNDARY.md 边界约束与画布依赖边实时碰撞"
+            className={`px-2 py-1 text-[11px] font-medium rounded-lg border transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+              redlineMode && redlineViolations.length > 0
+                ? 'bg-red-50 dark:bg-red-950/50 border-red-300 dark:border-red-800 text-red-700 dark:text-red-300'
+                : redlineMode
+                ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-300'
+                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <ShieldOff className="w-3.5 h-3.5" />
+            红线
+            {redlineViolations.length > 0 && (
+              <span className="font-mono">({redlineViolations.length})</span>
+            )}
           </button>
 
           {/* Simulate Git Commit & Doc-Drift Check */}
           <button
             type="button"
             onClick={onSimulateCodeChange}
+            title="模拟 Git 提交变更并触发语义漂移检测"
             className="px-2 py-1 text-[11px] font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <GitCommitHorizontal className="w-3.5 h-3.5" />
@@ -619,7 +702,7 @@ export function MindMapCanvas({
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           {/* Canvas Ctrl+F Search Trigger */}
           <button
             type="button"
@@ -640,11 +723,12 @@ export function MindMapCanvas({
           <button
             type="button"
             onClick={onOpenReleaseChecklist}
+            aria-label="发布巡检"
             title="发布 / 交接前自动巡检清单 (Ctrl+Shift+C)"
             className="px-2 py-1 text-[11px] font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
           >
             <ClipboardCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-            发布巡检
+            巡检
             {checklistIssueCount > 0 && (
               <span className="text-amber-600 dark:text-amber-400 font-mono">
                 ({checklistIssueCount})
@@ -887,9 +971,13 @@ export function MindMapCanvas({
               const dx = Math.abs(edge.x2 - edge.x1) * 0.45;
               const c1x = edge.x1 + (edge.x2 >= edge.x1 ? dx : -dx);
               const c2x = edge.x2 - (edge.x2 >= edge.x1 ? dx : -dx);
-              const d = `M ${edge.x1} ${edge.y1} C ${c1x} ${edge.y1}, ${c2x} ${edge.y2}, ${edge.x2} ${edge.y2}`;
+              const c1y = edge.isRedline ? Math.max(edge.y1, edge.y2) + 88 : edge.y1;
+              const c2y = edge.isRedline ? Math.max(edge.y1, edge.y2) + 88 : edge.y2;
+              const d = `M ${edge.x1} ${edge.y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${edge.x2} ${edge.y2}`;
               const midX = (edge.x1 + edge.x2) / 2;
-              const midY = (edge.y1 + edge.y2) / 2 - (edge.isTemporal ? 16 : 6);
+              const midY = edge.isRedline
+                ? 0.125 * edge.y1 + 0.375 * c1y + 0.375 * c2y + 0.125 * edge.y2 - 8
+                : (edge.y1 + edge.y2) / 2 - (edge.isTemporal ? 16 : 6);
               const marker =
                 edge.stroke === '#DC2626'
                   ? 'url(#arrow-red)'
@@ -900,14 +988,18 @@ export function MindMapCanvas({
                   : 'url(#arrow-slate)';
 
               return (
-                <g key={edge.id} opacity={edge.isDimmed ? 0.25 : 1}>
+                <g
+                  key={edge.id}
+                  data-testid={edge.isRedline ? `redline-edge-${edge.id}` : undefined}
+                  opacity={edge.isDimmed ? 0.2 : 1}
+                >
                   <path
                     d={d}
                     fill="none"
                     stroke={edge.stroke}
-                    strokeWidth={edge.isHighlighted ? 2.6 : edge.isTemporal ? 2 : 1.75}
+                    strokeWidth={edge.isRedline ? 2.8 : edge.isHighlighted ? 2.5 : edge.isTemporal ? 2 : 1.75}
                     strokeDasharray={edge.isDashed ? '6 5' : undefined}
-                    strokeOpacity={edge.isHighlighted ? 0.96 : 0.72}
+                    strokeOpacity={edge.isRedline || edge.isHighlighted ? 0.96 : 0.72}
                     markerEnd={marker}
                   />
                   <text
@@ -915,7 +1007,11 @@ export function MindMapCanvas({
                     y={midY}
                     textAnchor="middle"
                     style={{ paintOrder: 'stroke' }}
-                    className="fill-slate-600 dark:fill-slate-300 stroke-slate-50 dark:stroke-slate-950 stroke-[4px] text-[11px] font-medium font-sans"
+                    className={`${
+                      edge.isRedline
+                        ? 'fill-red-600 dark:fill-red-400 font-semibold'
+                        : 'fill-slate-600 dark:fill-slate-300 font-medium'
+                    } stroke-slate-50 dark:stroke-slate-950 stroke-[4px] text-[11px] font-sans`}
                   >
                     {edge.label}
                   </text>
@@ -1046,6 +1142,12 @@ export function MindMapCanvas({
                   node.targetSymbolId,
                   state.noteAnchors
                 );
+                const shield = node.targetSymbolId
+                  ? verificationShields[node.targetSymbolId]
+                  : undefined;
+                const hazard = node.targetSymbolId
+                  ? hazardScars[node.targetSymbolId]
+                  : undefined;
                 const isSelected = selectedNode?.id === node.id;
                 const isGodNode = symbol
                   ? symbol.inDegree + symbol.outDegree >= 5
@@ -1053,6 +1155,7 @@ export function MindMapCanvas({
                 const highChurn = heatmapMode && file && file.commitChurn >= 28;
                 const inDocScope = docScope ? docScopeNodeSet.has(node.id) : false;
                 const dimmedByDocScope = Boolean(docScope && docScope.nodeIds.length > 0 && !inDocScope);
+                const dimmedByScarMode = scarMode && !hazard;
                 const isSearchHit = searchMatchIdSet.has(node.id);
                 const isImpactRelated =
                   Boolean(symbol && impactHighlightSet.has(symbol.id)) && !isSelected;
@@ -1073,9 +1176,11 @@ export function MindMapCanvas({
                       });
                     }}
                     className={`absolute rounded-xl border transition-all select-none ${
-                      dimmedByDocScope ? 'opacity-35' : 'opacity-100'
+                      dimmedByDocScope || dimmedByScarMode ? 'opacity-30' : 'opacity-100'
                     } ${
-                      isSearchHit
+                      scarMode && hazard
+                        ? 'border-red-500 dark:border-red-400 ring-2 ring-red-500/25 bg-amber-50/40 dark:bg-red-950/30 shadow-md z-20'
+                        : isSearchHit
                         ? 'border-blue-600 dark:border-blue-400 ring-2 ring-blue-500/35 bg-white dark:bg-slate-900 shadow-md z-20'
                         : isSelected
                         ? 'border-blue-600 dark:border-blue-400 ring-2 ring-blue-600/20 bg-white dark:bg-slate-900 shadow-sm z-10'
@@ -1147,39 +1252,63 @@ export function MindMapCanvas({
                         </div>
                       </div>
 
-                      {/* Metadata line — zero-pill typography */}
-                      <div className="flex items-center flex-wrap gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      {/* Metadata line — zero-pill typography without dangling middots */}
+                      <div className="flex items-center flex-wrap gap-x-2.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                         {symbol && (
                           <span className="font-mono tabular-nums">
                             #{symbol.bodyHash}
                           </span>
                         )}
                         {isGodNode && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="text-blue-600 dark:text-blue-400 font-medium">
-                              枢纽类
-                            </span>
-                          </>
+                          <span className="text-blue-600 dark:text-blue-400 font-medium">
+                            枢纽类
+                          </span>
                         )}
                         {file && heatmapMode && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="text-red-600 dark:text-red-400 font-mono tabular-nums font-medium">
-                              90天提交 {file.commitChurn}
-                            </span>
-                          </>
+                          <span className="text-red-600 dark:text-red-400 font-mono tabular-nums font-medium">
+                            提交 {file.commitChurn}
+                          </span>
                         )}
-                        {driftedAnchor && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-medium">
-                              <AlertTriangle className="w-3 h-3" />
-                              文档过期
+                        {shield &&
+                          (shield.status === 'verified' ? (
+                            <span
+                              data-testid={`shield-verified-${node.id}`}
+                              className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400 font-medium"
+                            >
+                              <ShieldCheck className="w-3 h-3" />
+                              已验证
                             </span>
-                          </>
+                          ) : (
+                            <span
+                              data-testid={`shield-breached-${node.id}`}
+                              className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400 font-semibold"
+                            >
+                              <ShieldAlert className="w-3 h-3" />
+                              验证击穿
+                            </span>
+                          ))}
+                        {driftedAnchor && !shield && (
+                          <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-medium">
+                            <AlertTriangle className="w-3 h-3" />
+                            文档过期
+                          </span>
+                        )}
+                        {hazard && (
+                          <span className="text-red-600 dark:text-red-400 font-semibold tabular-nums">
+                            雷区 {hazard.count}
+                          </span>
                         )}
                       </div>
+
+                      {/* Inline Hazard Pitfall Callout in Scar Mode */}
+                      {scarMode && hazard && (
+                        <div
+                          data-testid={`scar-warning-${node.id}`}
+                          className="pt-1.5 border-t border-red-200/80 dark:border-red-900/60 text-[11px] text-red-700 dark:text-red-300 leading-snug line-clamp-1"
+                        >
+                          {hazard.notes[0]?.summary}
+                        </div>
+                      )}
 
                       {/* Review card or sticky note text */}
                       {node.stickyNote && (
@@ -1288,8 +1417,18 @@ export function MindMapCanvas({
           <span>实线：静态硬调用</span>
           <span aria-hidden="true">·</span>
           <span>虚线：业务/AI 推导</span>
-          <span aria-hidden="true">·</span>
-          <span>Ctrl+F：画布定位</span>
+          {redlineMode && redlineViolations.length > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-red-600 dark:text-red-400 font-medium">红虚线：架构红线越界</span>
+            </>
+          )}
+          {scarMode && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-amber-700 dark:text-amber-400 font-medium">雷区滤镜已开启</span>
+            </>
+          )}
           {heatmapMode && (
             <>
               <span aria-hidden="true">·</span>

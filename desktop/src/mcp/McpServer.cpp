@@ -4,13 +4,134 @@
 #include "mcp/UndoCommands.h"
 
 #include <QHostAddress>
+#include <QRandomGenerator>
 #include <QTcpSocket>
 #include <algorithm>
+#include <cstdint>
 #include <set>
 #include <spdlog/spdlog.h>
 #include <unordered_map>
 
 namespace codelabe::mcp {
+
+namespace {
+
+QString generateRuntimeBearerToken() {
+    QByteArray raw(32, Qt::Uninitialized);
+    auto* rng = QRandomGenerator::system();
+    for (qsizetype i = 0; i < raw.size(); i += 4) {
+        const quint32 word = rng->generate();
+        raw[i] = static_cast<char>((word >> 24) & 0xFF);
+        raw[i + 1] = static_cast<char>((word >> 16) & 0xFF);
+        raw[i + 2] = static_cast<char>((word >> 8) & 0xFF);
+        raw[i + 3] = static_cast<char>(word & 0xFF);
+    }
+    return QStringLiteral("clb_") + QString::fromLatin1(raw.toHex());
+}
+
+bool constantTimeEqual(const QByteArray& a, const QByteArray& b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    unsigned char diff = 0;
+    for (qsizetype i = 0; i < a.size(); ++i) {
+        diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
+
+QHash<QByteArray, QByteArray> parseHttpHeaders(const QByteArray& headerBlock) {
+    QHash<QByteArray, QByteArray> map;
+    const QList<QByteArray> lines = headerBlock.split('\n');
+    for (qsizetype i = 1; i < lines.size(); ++i) {
+        const QByteArray line = lines[i].trimmed();
+        const qsizetype colon = line.indexOf(':');
+        if (colon <= 0) continue;
+        const QByteArray key = line.left(colon).trimmed().toLower();
+        const QByteArray val = line.mid(colon + 1).trimmed();
+        map.insert(key, val);
+    }
+    return map;
+}
+
+struct HttpSecurityResult {
+    bool allowed{false};
+    int statusCode{403};
+    QByteArray allowedOrigin;
+    std::string reason;
+};
+
+HttpSecurityResult validateLoopbackSecurity(
+    const QHash<QByteArray, QByteArray>& headers,
+    quint16 boundPort,
+    const QString& expectedToken,
+    bool requireAuth
+) {
+    const QByteArray portStr = QByteArray::number(boundPort);
+    const QByteArray host = headers.value("host").toLower();
+
+    const QList<QByteArray> allowedHosts = {
+        "127.0.0.1:" + portStr,
+        "localhost:" + portStr,
+        "[::1]:" + portStr
+    };
+    if (!allowedHosts.contains(host)) {
+        return {
+            false,
+            403,
+            {},
+            "Blocked by Anti-DNS-Rebinding guard: Host header must match fixed loopback allowlist."
+        };
+    }
+
+    QByteArray responseOrigin = "http://127.0.0.1:" + portStr;
+    if (headers.contains("origin")) {
+        const QByteArray origin = headers.value("origin").toLower();
+        const QList<QByteArray> allowedOrigins = {
+            "http://127.0.0.1:" + portStr,
+            "http://localhost:" + portStr,
+            "http://[::1]:" + portStr,
+            "http://127.0.0.1",
+            "http://localhost",
+            "http://[::1]"
+        };
+        if (!allowedOrigins.contains(origin)) {
+            return {
+                false,
+                403,
+                {},
+                "Blocked by Origin allowlist: cross-origin browser access to local MCP server is forbidden."
+            };
+        }
+        responseOrigin = origin;
+    }
+
+    if (requireAuth) {
+        const QByteArray authHeader = headers.value("authorization");
+        if (!authHeader.startsWith("Bearer ")) {
+            return {
+                false,
+                401,
+                responseOrigin,
+                "Missing Authorization: Bearer <token> header."
+            };
+        }
+        const QByteArray supplied = authHeader.mid(7).trimmed();
+        const QByteArray expected = expectedToken.toUtf8();
+        if (expected.isEmpty() || !constantTimeEqual(supplied, expected)) {
+            return {
+                false,
+                401,
+                responseOrigin,
+                "Invalid local MCP Bearer token."
+            };
+        }
+    }
+
+    return {true, 200, responseOrigin, ""};
+}
+
+} // namespace
 
 McpServer::McpServer(
     storage::GraphDao& dao,
@@ -23,7 +144,8 @@ McpServer::McpServer(
       dao_(dao),
       vault_(vault),
       undoStack_(undoStack),
-      onCanvasMutated_(std::move(onCanvasMutated)) {
+      onCanvasMutated_(std::move(onCanvasMutated)),
+      authToken_(generateRuntimeBearerToken()) {
     connect(&server_, &QTcpServer::newConnection, this, &McpServer::handleNewConnection);
 }
 
@@ -31,7 +153,7 @@ bool McpServer::listen(quint16 port) {
     // Strictly bind to loopback 127.0.0.1 only
     const bool ok = server_.listen(QHostAddress::LocalHost, port);
     if (ok) {
-        spdlog::info("CodeLabe MCP Server listening on http://127.0.0.1:{}", server_.serverPort());
+        spdlog::info("CodeLabe MCP Server listening on http://127.0.0.1:{} (Bearer auth enabled)", server_.serverPort());
     }
     return ok;
 }
@@ -48,6 +170,21 @@ quint16 McpServer::serverPort() const {
 
 void McpServer::setPermission(core::McpPermission permission) {
     permission_ = permission;
+}
+
+QString McpServer::authToken() const {
+    return authToken_;
+}
+
+void McpServer::setAuthToken(const QString& token) {
+    if (!token.trimmed().isEmpty()) {
+        authToken_ = token.trimmed();
+    }
+}
+
+QString McpServer::rotateAuthToken() {
+    authToken_ = generateRuntimeBearerToken();
+    return authToken_;
 }
 
 namespace {
@@ -111,11 +248,34 @@ std::vector<std::string> extractStringArray(const nlohmann::json& args, const ch
     return out;
 }
 
-nlohmann::json buildMcpToolList() {
-    return nlohmann::json::array({
+nlohmann::json makeToolAnnotations(bool readOnly, bool destructive, bool idempotent) {
+    return {
+        {"readOnlyHint", readOnly},
+        {"destructiveHint", destructive},
+        {"idempotentHint", idempotent},
+        {"openWorldHint", false}
+    };
+}
+
+nlohmann::json buildMcpToolList(core::McpPermission permission) {
+    nlohmann::json tools = nlohmann::json::array({
+        {
+            {"name", "inspect_symbol_context"},
+            {"description", "Return unified live context for a C++ symbol: signature, callers/callees, anchored docs, and drift status."},
+            {"annotations", makeToolAnnotations(true, false, true)},
+            {"inputSchema", {
+                {"type", "object"},
+                {"required", nlohmann::json::array({"qualified_name"})},
+                {"properties", {
+                    {"project_id", {{"type", "integer"}}},
+                    {"qualified_name", {{"type", "string"}, {"description", "Fully qualified C++ symbol name"}}}
+                }}
+            }}
+        },
         {
             {"name", "explore_architecture"},
             {"description", "Return CodeLabe architecture summary including symbol counts, God Nodes, and drifted note anchors."},
+            {"annotations", makeToolAnnotations(true, false, true)},
             {"inputSchema", {
                 {"type", "object"},
                 {"properties", {
@@ -126,6 +286,7 @@ nlohmann::json buildMcpToolList() {
         {
             {"name", "get_symbol_impact"},
             {"description", "Inspect upstream callers, downstream callees, and AST body hash for a qualified C++ symbol."},
+            {"annotations", makeToolAnnotations(true, false, true)},
             {"inputSchema", {
                 {"type", "object"},
                 {"required", nlohmann::json::array({"qualified_name"})},
@@ -137,7 +298,8 @@ nlohmann::json buildMcpToolList() {
         },
         {
             {"name", "query_personal_notes"},
-            {"description", "Full-text FTS5 search across local Markdown troubleshooting notes and design docs."},
+            {"description", "CJK overlapping-bigram + exact symbol FTS5 search across local Markdown notes and design docs."},
+            {"annotations", makeToolAnnotations(true, false, true)},
             {"inputSchema", {
                 {"type", "object"},
                 {"required", nlohmann::json::array({"query"})},
@@ -149,6 +311,7 @@ nlohmann::json buildMcpToolList() {
         {
             {"name", "list_notes"},
             {"description", "List Markdown notes in the active knowledge-base vault with folder paths, bound code anchor counts, and drift counts."},
+            {"annotations", makeToolAnnotations(true, false, true)},
             {"inputSchema", {
                 {"type", "object"},
                 {"properties", {
@@ -160,6 +323,7 @@ nlohmann::json buildMcpToolList() {
         {
             {"name", "read_note"},
             {"description", "Read the full Markdown content, bound files, and bound C++ code anchors of a single knowledge-base note."},
+            {"annotations", makeToolAnnotations(true, false, true)},
             {"inputSchema", {
                 {"type", "object"},
                 {"required", nlohmann::json::array({"md_rel_path"})},
@@ -172,6 +336,7 @@ nlohmann::json buildMcpToolList() {
         {
             {"name", "get_doc_context"},
             {"description", "Retrieve a note's bound source files, C++ symbol signatures/drift status, and recent Git unified diff for AI review."},
+            {"annotations", makeToolAnnotations(true, false, true)},
             {"inputSchema", {
                 {"type", "object"},
                 {"required", nlohmann::json::array({"md_rel_path"})},
@@ -183,8 +348,24 @@ nlohmann::json buildMcpToolList() {
             }}
         },
         {
+            {"name", "run_release_checklist"},
+            {"description", "Run pre-release & handover audit checking Doc-Drift, missed high-coupling co-changes, milestone/FS blockers, and unarchived crash inbox items."},
+            {"annotations", makeToolAnnotations(true, false, true)},
+            {"inputSchema", {
+                {"type", "object"},
+                {"properties", {
+                    {"project_id", {{"type", "integer"}}}
+                }}
+            }}
+        }
+    });
+
+    // Only expose mutating tools when ReadWrite mode is explicitly enabled
+    if (permission == core::McpPermission::ReadWrite) {
+        tools.push_back({
             {"name", "write_note"},
             {"description", "Create, overwrite, or append a Markdown note inside the local knowledge-base vault and automatically re-bind code anchors (requires ReadWrite permission)."},
+            {"annotations", makeToolAnnotations(false, false, true)},
             {"inputSchema", {
                 {"type", "object"},
                 {"required", nlohmann::json::array({"md_rel_path", "content"})},
@@ -197,20 +378,11 @@ nlohmann::json buildMcpToolList() {
                     {"bind_symbols", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Optional C++ symbols to inject into YAML frontmatter"}}}
                 }}
             }}
-        },
-        {
-            {"name", "run_release_checklist"},
-            {"description", "Run pre-release & handover audit checking Doc-Drift, missed high-coupling co-changes, milestone/FS blockers, and unarchived crash inbox items."},
-            {"inputSchema", {
-                {"type", "object"},
-                {"properties", {
-                    {"project_id", {{"type", "integer"}}}
-                }}
-            }}
-        },
-        {
+        });
+        tools.push_back({
             {"name", "upsert_review_card"},
             {"description", "Pin an undoable AI review card onto the CodeLabe spatial canvas (requires ReadWrite permission)."},
+            {"annotations", makeToolAnnotations(false, false, false)},
             {"inputSchema", {
                 {"type", "object"},
                 {"required", nlohmann::json::array({"title", "summary"})},
@@ -222,8 +394,10 @@ nlohmann::json buildMcpToolList() {
                     {"pos_y", {{"type", "number"}}}
                 }}
             }}
-        }
-    });
+        });
+    }
+
+    return tools;
 }
 
 } // namespace
@@ -256,16 +430,46 @@ void McpServer::handleNewConnection() {
 
             const QByteArray headers = buf.left(headerEnd);
             const qsizetype bodyStart = headerEnd + 4;
+            const auto headerMap = parseHttpHeaders(headers);
+            const bool isOptions = headers.startsWith("OPTIONS ");
 
-            if (headers.startsWith("OPTIONS ")) {
+            const auto sec = validateLoopbackSecurity(headerMap, serverPort(), authToken_, !isOptions);
+            if (!sec.allowed) {
+                const nlohmann::json errJson = {
+                    {"jsonrpc", "2.0"},
+                    {"error", {{"code", sec.statusCode}, {"message", sec.reason}}}
+                };
+                const std::string payload = errJson.dump();
+                const QByteArray statusLine = (sec.statusCode == 401)
+                    ? "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"CodeLabe-Local-MCP\"\r\n"
+                    : "HTTP/1.1 403 Forbidden\r\n";
+                const QByteArray httpResp =
+                    statusLine +
+                    "Content-Type: application/json; charset=utf-8\r\n"
+                    "Content-Length: " + QByteArray::number(static_cast<qsizetype>(payload.size())) + "\r\n"
+                    "Connection: close\r\n\r\n" +
+                    QByteArray::fromStdString(payload);
+                emit toolExecuted(
+                    "http_security_guard",
+                    false,
+                    QStringLiteral("HTTP %1 拦截: %2").arg(sec.statusCode).arg(QString::fromStdString(sec.reason))
+                );
+                socket->write(httpResp);
+                socket->disconnectFromHost();
+                buf.clear();
+                return;
+            }
+
+            if (isOptions) {
                 const QByteArray preflight =
                     "HTTP/1.1 204 No Content\r\n"
-                    "Access-Control-Allow-Origin: http://127.0.0.1\r\n"
+                    "Access-Control-Allow-Origin: " + sec.allowedOrigin + "\r\n"
                     "Access-Control-Allow-Methods: POST, OPTIONS\r\n"
-                    "Access-Control-Allow-Headers: Content-Type\r\n"
+                    "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
                     "Connection: close\r\n\r\n";
                 socket->write(preflight);
                 socket->disconnectFromHost();
+                buf.clear();
                 return;
             }
 
@@ -295,7 +499,7 @@ void McpServer::handleNewConnection() {
             const QByteArray httpResp =
                 "HTTP/1.1 200 OK\r\n"
                 "Content-Type: application/json; charset=utf-8\r\n"
-                "Access-Control-Allow-Origin: http://127.0.0.1\r\n"
+                "Access-Control-Allow-Origin: " + sec.allowedOrigin + "\r\n"
                 "Content-Length: " + QByteArray::number(static_cast<qsizetype>(payload.size())) + "\r\n"
                 "Connection: close\r\n\r\n" +
                 QByteArray::fromStdString(payload);
@@ -311,6 +515,23 @@ void McpServer::handleNewConnection() {
     }
 }
 
+nlohmann::json McpServer::buildFreshnessMeta(int64_t projectId) const {
+    const auto proj = dao_.findProjectById(projectId);
+    const auto anchors = dao_.listAnchorsForProject(projectId);
+    int driftedCount = 0;
+    for (const auto& a : anchors) {
+        if (a.isDrifted) ++driftedCount;
+    }
+    const char* permStr = (permission_ == core::McpPermission::ReadWrite)
+        ? "read_write"
+        : (permission_ == core::McpPermission::ReadOnly ? "read_only" : "off");
+    return {
+        {"indexed_commit", proj ? proj->lastIndexedOid : ""},
+        {"drifted_anchors", driftedCount},
+        {"permission_mode", permStr}
+    };
+}
+
 nlohmann::json McpServer::invokeTool(
     const std::string& toolName,
     const nlohmann::json& args,
@@ -321,6 +542,62 @@ nlohmann::json McpServer::invokeTool(
     ok = false;
     errCode = -32601;
     const int64_t projectId = resolveProjectId(args);
+
+    if (toolName == "inspect_symbol_context") {
+        const std::string qname = args.value("qualified_name", "");
+        const auto target = dao_.findSymbolByQname(projectId, qname);
+        if (!target) {
+            errCode = 404;
+            errMsg = "Symbol not found: " + qname;
+            return {};
+        }
+
+        const auto symbols = dao_.listSymbols(projectId);
+        const auto edges = dao_.listSymbolEdges(projectId);
+        const auto notes = dao_.listNotes(projectId);
+        const auto anchors = dao_.listAnchorsForProject(projectId);
+
+        std::unordered_map<int64_t, std::string> qnameById;
+        for (const auto& s : symbols) qnameById[s.id] = s.qualifiedName;
+        std::unordered_map<int64_t, const core::Note*> noteById;
+        for (const auto& n : notes) noteById[n.id] = &n;
+
+        nlohmann::json callers = nlohmann::json::array();
+        nlohmann::json callees = nlohmann::json::array();
+        for (const auto& e : edges) {
+            if (e.dstSymbolId == target->id && qnameById.contains(e.srcSymbolId)) {
+                callers.push_back(qnameById[e.srcSymbolId]);
+            }
+            if (e.srcSymbolId == target->id && qnameById.contains(e.dstSymbolId)) {
+                callees.push_back(qnameById[e.dstSymbolId]);
+            }
+        }
+
+        nlohmann::json anchoredDocs = nlohmann::json::array();
+        for (const auto& a : anchors) {
+            if (a.symbolId.has_value() && *a.symbolId == target->id) {
+                const auto* note = noteById.contains(a.noteId) ? noteById[a.noteId] : nullptr;
+                anchoredDocs.push_back({
+                    {"md_rel_path", note ? note->mdRelPath : ""},
+                    {"title", note ? note->title : ""},
+                    {"is_drifted", a.isDrifted},
+                    {"drift_summary", a.driftSummary}
+                });
+            }
+        }
+
+        ok = true;
+        emit toolExecuted("inspect_symbol_context", true, QString::fromStdString(qname));
+        return {
+            {"qualified_name", target->qualifiedName},
+            {"kind", target->kind},
+            {"signature", target->signature},
+            {"body_hash", target->bodyHash},
+            {"upstream_callers", callers},
+            {"downstream_callees", callees},
+            {"anchored_docs", anchoredDocs}
+        };
+    }
 
     if (toolName == "explore_architecture") {
         const auto symbols = dao_.listSymbols(projectId);
@@ -773,13 +1050,13 @@ nlohmann::json McpServer::dispatchJsonRpc(const nlohmann::json& request) {
             {"jsonrpc", "2.0"},
             {"id", id},
             {"result", {
-                {"protocolVersion", "2024-11-05"},
+                {"protocolVersion", "2025-03-26"},
                 {"capabilities", {
                     {"tools", {{"listChanged", false}}}
                 }},
                 {"serverInfo", {
                     {"name", "CodeLabe"},
-                    {"version", "0.1.0"}
+                    {"version", "2.0.0-alpha"}
                 }}
             }}
         };
@@ -795,23 +1072,26 @@ nlohmann::json McpServer::dispatchJsonRpc(const nlohmann::json& request) {
         return {
             {"jsonrpc", "2.0"},
             {"id", id},
-            {"result", {{"tools", buildMcpToolList()}}}
+            {"result", {{"tools", buildMcpToolList(permission_)}}}
         };
     }
 
     if (method == "tools/call") {
         const std::string toolName = params.value("name", "");
         const auto args = params.value("arguments", nlohmann::json::object());
+        const int64_t projectId = resolveProjectId(args);
         bool ok = false;
         int errCode = 0;
         std::string errMsg;
         const auto data = invokeTool(toolName, args, ok, errCode, errMsg);
+        const auto meta = buildFreshnessMeta(projectId);
         if (!ok) {
             return {
                 {"jsonrpc", "2.0"},
                 {"id", id},
                 {"result", {
                     {"isError", true},
+                    {"_meta", meta},
                     {"content", nlohmann::json::array({
                         {{"type", "text"}, {"text", errMsg}}
                     })}
@@ -823,6 +1103,7 @@ nlohmann::json McpServer::dispatchJsonRpc(const nlohmann::json& request) {
             {"id", id},
             {"result", {
                 {"isError", false},
+                {"_meta", meta},
                 {"content", nlohmann::json::array({
                     {{"type", "text"}, {"text", data.dump(2)}}
                 })}
@@ -831,6 +1112,7 @@ nlohmann::json McpServer::dispatchJsonRpc(const nlohmann::json& request) {
     }
 
     // Direct JSON-RPC tool invocation compatibility
+    const int64_t projectId = resolveProjectId(params);
     bool ok = false;
     int errCode = 0;
     std::string errMsg;
@@ -845,6 +1127,7 @@ nlohmann::json McpServer::dispatchJsonRpc(const nlohmann::json& request) {
     return {
         {"jsonrpc", "2.0"},
         {"id", id},
+        {"_meta", buildFreshnessMeta(projectId)},
         {"result", data}
     };
 }

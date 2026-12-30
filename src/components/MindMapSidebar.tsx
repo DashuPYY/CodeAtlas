@@ -19,7 +19,14 @@ import {
   type SearchHit,
 } from '../core/graphEngine';
 import { resolveDocScope } from '../core/releaseChecklist';
+import {
+  DOC_ROLE_PRESETS,
+  DOCUMENT_ROLE_META,
+  resolveNoteRole,
+} from '../core/knowledgeEngine';
 import type {
+  DocRolePresetId,
+  DocumentRole,
   McpPermission,
   Note,
   WorkspaceState,
@@ -37,11 +44,21 @@ interface MindMapSidebarProps {
   onOpenNewNoteDialog: () => void;
   onSelectTopic: (topic: string) => void;
   onSelectSearchHit: (hit: SearchHit) => void;
+  onChangeDocRolePreset: (preset: DocRolePresetId) => void;
   onChangeMcpPermission: (permission: McpPermission) => void;
   onUndo: () => void;
   onToggleTheme: () => void;
   onCloseMobile?: () => void;
 }
+
+const ROLE_TONE: Record<DocumentRole, string> = {
+  constraint: 'text-red-600 dark:text-red-400 font-semibold',
+  verification: 'text-emerald-600 dark:text-emerald-400 font-semibold',
+  hazard: 'text-amber-600 dark:text-amber-400 font-semibold',
+  task_source: 'text-indigo-600 dark:text-indigo-400 font-medium',
+  topic_board: 'text-blue-600 dark:text-blue-400 font-medium',
+  general: 'text-slate-400 dark:text-slate-500',
+};
 
 const MCP_OPTIONS: Array<{ id: McpPermission; label: string }> = [
   { id: 'off', label: '关闭' },
@@ -61,6 +78,7 @@ export function MindMapSidebar({
   onOpenNewNoteDialog,
   onSelectTopic,
   onSelectSearchHit,
+  onChangeDocRolePreset,
   onChangeMcpPermission,
   onUndo,
   onToggleTheme,
@@ -116,12 +134,15 @@ export function MindMapSidebar({
 
   const hits = query.trim() ? searchWorkspace(query, state) : [];
 
+  const presetId: DocRolePresetId = state.docRolePreset ?? 'personal_doc';
+
   const renderNoteRow = (note: Note, indented: boolean) => {
     const isSelected = activeNoteId === note.id;
     const scope = resolveDocScope(note, state);
     const hasDrift = state.noteAnchors.some(
       (a) => a.noteId === note.id && a.isDrifted
     );
+    const resolvedRole = resolveNoteRole(note, presetId, state.docRoleOverrides);
     const displayName = note.mdRelPath.split('/').pop() || note.title;
 
     return (
@@ -144,7 +165,12 @@ export function MindMapSidebar({
           <FileText className="w-3.5 h-3.5 shrink-0 text-slate-400" />
           <span className="truncate">{displayName}</span>
         </span>
-        <span className="flex items-center gap-1 shrink-0 text-[11px] font-mono tabular-nums">
+        <span className="flex items-center gap-1.5 shrink-0 text-[11px] font-mono tabular-nums">
+          {resolvedRole.role !== 'general' && (
+            <span className={`font-sans ${ROLE_TONE[resolvedRole.role]}`}>
+              {DOCUMENT_ROLE_META[resolvedRole.role].shortLabel}
+            </span>
+          )}
           {scope.nodeIds.length > 0 && (
             <span className="text-slate-400 dark:text-slate-500">
               {scope.nodeIds.length}
@@ -229,12 +255,15 @@ export function MindMapSidebar({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="全文检索文档、符号或文件..."
+            placeholder="双轨检索：死锁 / 红线 / C++ 符号..."
             aria-label="全局全文检索"
             className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
           />
           {query.trim() && (
-            <div className="absolute left-0 right-0 top-full mt-1 z-20 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg max-h-60 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+            <div
+              data-testid="dual-track-search-results"
+              className="absolute left-0 right-0 top-full mt-1 z-20 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800"
+            >
               {hits.length === 0 ? (
                 <p className="p-3 text-xs text-slate-500 dark:text-slate-400">
                   未匹配到相关符号或文档
@@ -251,10 +280,22 @@ export function MindMapSidebar({
                     }}
                     className="w-full text-left px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   >
-                    <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
-                      {hit.title}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                        {hit.title}
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                        {hit.matchTrack === 'cjk_bigram'
+                          ? '双字'
+                          : hit.matchTrack === 'hybrid'
+                          ? '双轨'
+                          : '符号'}
+                      </span>
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate font-mono">
+                      {hit.role && hit.role !== 'general'
+                        ? `${DOCUMENT_ROLE_META[hit.role].shortLabel} · `
+                        : ''}
                       {hit.snippet}
                     </div>
                   </button>
@@ -303,18 +344,36 @@ export function MindMapSidebar({
       <div className="flex-1 overflow-y-auto p-3.5 space-y-5">
         {sidebarTab === 'docs' ? (
           <section aria-label="本地知识库目录树" className="space-y-2.5">
-            <div className="flex items-center justify-between px-1">
-              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                {activeProject.vaultSubdir}/ · 点击圈定代码范围
-              </span>
-              <button
-                type="button"
-                onClick={onOpenNewNoteDialog}
-                className="inline-flex items-center gap-0.5 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
+            {/* Project-level Glob Preset Switcher (Zero-invasive to repo) */}
+            <div className="px-1 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="doc-role-preset"
+                  className="text-[11px] font-medium text-slate-500 dark:text-slate-400"
+                >
+                  角色映射预设
+                </label>
+                <button
+                  type="button"
+                  onClick={onOpenNewNoteDialog}
+                  className="inline-flex items-center gap-0.5 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  新建
+                </button>
+              </div>
+              <select
+                id="doc-role-preset"
+                value={presetId}
+                onChange={(e) => onChangeDocRolePreset(e.target.value as DocRolePresetId)}
+                className="w-full px-2 py-1 text-[11px] font-medium bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md text-slate-700 dark:text-slate-200 cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" />
-                新建
-              </button>
+                {Object.values(DOC_ROLE_PRESETS).map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.name}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="space-y-1">

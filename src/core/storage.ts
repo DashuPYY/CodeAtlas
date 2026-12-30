@@ -1,7 +1,7 @@
 import type { WorkspaceState } from './models';
 import { createInitialWorkspaceState } from './seedData';
 
-const STORAGE_KEY = 'codelabe_local_vault_v2';
+const STORAGE_KEY = 'codelabe_local_vault_v3';
 const THEME_KEY = 'codelabe_theme_v1';
 
 export function loadWorkspaceState(): WorkspaceState {

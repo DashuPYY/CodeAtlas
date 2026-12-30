@@ -19,10 +19,17 @@ import {
   evaluateReleaseChecklist,
   resolveDocScope,
 } from './core/releaseChecklist';
+import {
+  evaluateArchitectureRedlines,
+  evaluateHazardScars,
+  evaluateVerificationShields,
+} from './core/knowledgeEngine';
 import { resolveSuccessorConflict } from './core/ganttEngine';
 import type {
   CanvasLink,
   CanvasNode,
+  DocRolePresetId,
+  DocumentRole,
   InboxItemType,
   McpPermission,
   Note,
@@ -51,6 +58,8 @@ export function App() {
   const [activeTopic, setActiveTopic] = useState<string>('ALL');
   const [zoomLevel, setZoomLevel] = useState<SemanticZoomLevel>('symbol');
   const [heatmapMode, setHeatmapMode] = useState<boolean>(false);
+  const [scarMode, setScarMode] = useState<boolean>(false);
+  const [redlineMode, setRedlineMode] = useState<boolean>(true);
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
@@ -248,6 +257,45 @@ export function App() {
   );
   const checklistIssueCount =
     checklistReport.errorCount + checklistReport.warningCount;
+
+  const redlineEval = useMemo(
+    () => evaluateArchitectureRedlines(state, state.activeProjectId),
+    [state]
+  );
+  const verificationShields = useMemo(
+    () => evaluateVerificationShields(state, state.activeProjectId),
+    [state]
+  );
+  const hazardScars = useMemo(
+    () => evaluateHazardScars(state, state.activeProjectId),
+    [state]
+  );
+
+  const handleChangeDocRolePreset = (preset: DocRolePresetId) => {
+    setState((prev) => ({ ...prev, docRolePreset: preset }));
+    showNotice(
+      preset === 'personal_doc'
+        ? '已切换为「个人工程流 doc/」角色映射预设（零侵入仓库）'
+        : '已切换为「开源标准 docs/adr」角色映射预设（零侵入仓库）'
+    );
+  };
+
+  const handleOverrideNoteRole = (noteId: string, role: DocumentRole | 'auto') => {
+    setState((prev) => {
+      const nextOverrides = { ...(prev.docRoleOverrides || {}) };
+      if (role === 'auto') {
+        delete nextOverrides[noteId];
+      } else {
+        nextOverrides[noteId] = role;
+      }
+      return { ...prev, docRoleOverrides: nextOverrides };
+    });
+    showNotice(
+      role === 'auto'
+        ? '已恢复按 Frontmatter / 项目预设自动识别文档角色'
+        : '已本地指定文档角色（未改动 Markdown 原文）'
+    );
+  };
 
   const handleSelectProject = (projectId: string) => {
     setState((prev) => ({ ...prev, activeProjectId: projectId }));
@@ -573,7 +621,7 @@ export function App() {
       return {
         ...prev,
         noteAnchors: prev.noteAnchors.map((a) =>
-          a.id === anchorId
+          a.symbolId === targetAnchor.symbolId && a.isDrifted
             ? {
                 ...a,
                 anchoredBodyHash: latestSym.bodyHash,
@@ -585,7 +633,7 @@ export function App() {
         ),
       };
     });
-    showNotice('文档锚点已与当前代码 body_hash 同步');
+    showNotice('文档锚点与验证绿盾已同步至当前代码 body_hash');
   };
 
   const handleSimulateCodeChange = () => {
@@ -870,6 +918,7 @@ export function App() {
               onOpenNewNoteDialog={() => setNewNoteModalOpen(true)}
               onSelectTopic={setActiveTopic}
               onSelectSearchHit={handleSelectSearchHit}
+              onChangeDocRolePreset={handleChangeDocRolePreset}
               onChangeMcpPermission={handleChangeMcpPermission}
               onUndo={handleUndo}
               onToggleTheme={() =>
@@ -897,6 +946,7 @@ export function App() {
                   }}
                   onSelectTopic={setActiveTopic}
                   onSelectSearchHit={handleSelectSearchHit}
+                  onChangeDocRolePreset={handleChangeDocRolePreset}
                   onChangeMcpPermission={handleChangeMcpPermission}
                   onUndo={handleUndo}
                   onToggleTheme={() =>
@@ -921,6 +971,11 @@ export function App() {
             activeTopic={activeTopic}
             zoomLevel={zoomLevel}
             heatmapMode={heatmapMode}
+            scarMode={scarMode}
+            redlineMode={redlineMode}
+            redlineViolations={redlineEval.violations}
+            verificationShields={verificationShields}
+            hazardScars={hazardScars}
             inspectorOpen={inspectorOpen}
             radialMenuOpen={radialMenuOpen}
             docScope={docScope}
@@ -933,6 +988,8 @@ export function App() {
             }}
             onChangeZoomLevel={setZoomLevel}
             onToggleHeatmap={() => setHeatmapMode((v) => !v)}
+            onToggleScarMode={() => setScarMode((v) => !v)}
+            onToggleRedlineMode={() => setRedlineMode((v) => !v)}
             onToggleInspector={() => setInspectorOpen((v) => !v)}
             onToggleRadialMenu={(open) =>
               setRadialMenuOpen((v) => (typeof open === 'boolean' ? open : !v))
@@ -966,6 +1023,9 @@ export function App() {
                 selectedSymbolId={selectedSymbolId}
                 activeNoteId={activeNoteId}
                 activeInspectorTab={activeInspectorTab}
+                redlineViolations={redlineEval.violations}
+                verificationShields={verificationShields}
+                hazardScars={hazardScars}
                 onChangeInspectorTab={setActiveInspectorTab}
                 onSelectSymbolByQname={handleSelectSymbolByQname}
                 onSelectSymbolId={handleSelectSymbol}
@@ -973,6 +1033,7 @@ export function App() {
                 onHighlightDocScope={handleHighlightDocScope}
                 onSyncDriftAnchor={handleSyncDriftAnchor}
                 onUpdateNoteContent={handleUpdateNoteContent}
+                onOverrideNoteRole={handleOverrideNoteRole}
                 onClose={() => setInspectorOpen(false)}
               />
             </div>

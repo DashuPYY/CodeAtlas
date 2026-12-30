@@ -1,0 +1,315 @@
+﻿以“案序”为灵感的代码与知识库融合软件架构与产品设计报告
+将“案序”的设计哲学平移到软件工程领域，最有价值的突破口并非开发一款“带文档侧栏的轻量 IDE”，而是打造一款本地优先、零侵入的“代码第二大脑”（如你已定名的 CodeLabe / 星盘）——在不改动源码仓库目录、不锁死个人 Markdown 笔记的前提下，把静态代码结构、Git 演进历史、工程决策知识库与 AI 编程助手（MCP）织入同一张可交互的空间画布与四视图工作台1。结合你前后端兼修的 C++ 开发背景，这一方向直击软件工程长期存在的痛点：源码在 IDE 中高频演化、变更轨迹沉睡在 Git 线性提交里、架构约束与踩坑经验散落在独立笔记中，导致“代码已改而文档腐烂”1。
+综合“案序”已验证的桌面交互范式与 2025–2026 年代码知识图谱（Graphify、GitNexus、CodeGraph、Serena、Repowise 等）的工程实践，本方案提炼出三项最具差异化价值的核心构想：以“三层渐进式混合解析（Tree-sitter + CMake File API + 按需 clangd/SCIP）”避开 Sourcetrail 停更的重型编译索引陷阱5；以“抽象文档角色 + AST 语义锚点”把你现有的工程知识库激活为可执行架构红线、Git 自动击穿的验证绿盾与代码雷区滤镜，同时保持对任意 Markdown 库的零绑定通用性1；以“本机双向 MCP Server”把你沉淀的私有架构图谱与踩坑记录反哺给 Cursor 或 Claude Code，显著压低 AI 盲读源码的 Token 浪费1。
+在正式动工前，需要优先规避四个容易导致项目半途夭折的底层技术暗礁：第一，静态 Tree-sitter 不展开 C/C++ 预处理器宏，公开评测显示纯图谱方案在宏密集型 C 代码上的理解质量会明显下滑，必须预留编译器级按需回退通道5；第二，SQLite FTS5 默认的 unicode61 分词器会静默漏检部分中文字符，而纯内置 trigram 在不回退全表 LIKE 扫描时无法匹配双字中文术语，必须构建重叠双字（Bigram）加精确符号表的双轨检索13；第三，2025–2026 年多起本地 MCP 漏洞表明，仅绑定 127.0.0.1 无法抵御浏览器 DNS 重绑定攻击，必须强制校验 Host/Origin 白名单与 Bearer 令牌16；第四，在 Windows 与 macOS 双端 Qt 6 开发中，盲目给 QGraphicsView 挂载 QOpenGLWidget 或通过 QQuickWidget 混排 QML，容易引发渲染兼容限制与性能反退化20。
+从“案序”到“代码第二大脑”：核心哲学的工程转译与总体架构
+实证软件工程研究（Minelli 等人，2015）表明，开发者约 57%–70% 的工作时间消耗在理解既有代码上，业内也常引用 Robert C. Martin 所言“阅读代码与编写代码的时间比例远超 10:1”23。“案序”之所以能在工程设计、制造与咨询等重度文件行业形成极高黏性，核心在于它精准解耦了物理存储与逻辑认知：硬盘文件夹只解决文件“放在哪”，而思维导图画布解决文件“跟什么有关、为什么当时这么定、哪一版是定稿”1。
+在软件研发中，这一割裂同样尖锐。源码物理目录通常按技术分层（如 src/net、src/storage、src/ui）组织，但一条真实业务链路（例如前端按钮触发 IPC、落到后端 Handler 并关联某次死锁排查）必然横跨多个物理目录1。简单照搬“案序”的文件管理功能并无意义，真正的产品突破在于将其七大核心原语转译为软件工程语义，建立“源码不动、笔记开放、图谱活体联动”的系统底座1。
+
+
+案序核心机制
+	案序原始工程语义
+	CodeLabe 软件工程转译构想
+	解决的研发核心痛点
+	无损映射与多主题引用
+	原文件夹不动，同一图纸可无副本挂载到“汇报”“依据”等多个主题2
+	源码仓库零侵入，支持跨物理目录建立“业务链路专题画布”，将分散的类、接口与前端契约串成逻辑视图1
+	物理分层目录割裂端到端业务心智模型
+	异动追踪与自动找回
+	文件被外部挪动后，按文件大小、系统文件编号（inode）与内容指纹找回引用1
+	笔记与画布锚定到 AST 语义符号（全限定名 + 去注释函数体哈希），配合 libgit2 的 git_diff_find_similar 重命名检测实现行号漂移自愈1
+	源码高频重构导致传统“路径+行号”链接迅速失效
+	规范废止与替代提醒
+	资料库规范标为“被替代”时，自动列出所有仍在引用旧规范的项目1
+	Git 驱动的文档漂移（Doc-Drift）与验证击穿：代码函数体实质变更后，自动标黄过期笔记与失效验证记录1
+	代码演进后架构文档与测试结论默默腐烂成“线上地雷”
+	四视图项目管理
+	卡片、列表、看板、时间轴（甘特图依赖箭头、排期冲突标红、进度落后标琥珀色）1
+	多仓库卡片（健康度/过期文档徽章）、看板与时间轴直接映射 Markdown 任务源 + Git Branch / Tag1
+	任务工具与代码仓库进度脱节，双边手工维护成本高
+	空间画布与极速交互
+	空格一键预览、A 键极坐标圆盘盲操菜单、截图直接粘贴成卡片、节点间虚线批注3
+	语义缩放（架构→模块→符号）、空格侧栏预览代码与笔记、A 键呼出代码语义菜单、火焰图/抓包截图直贴挂锚点1
+	传统节点图一展开就变成“毛线球”，工具切换打断心流
+	案头收件箱
+	微信/下载文件先扔进“案头”暂存，后续一键归类至对应项目1
+	全局快捷键呼出排错收集箱：随手粘贴段错误堆栈、ASan 报告与截图，修完 Bug 后结合 Git Diff 自动凝练成复盘卡1
+	调试现场的高价值上下文在提交代码后迅速遗失
+	本机可撤销 MCP 智能体
+	仅监听本机、三档权限、令牌校验、限制写入边界、每步与整批支持撤销24
+	反向暴露安全本机 Streamable HTTP MCP Server，将个人踩坑卡、架构红线与局部子图喂给 Cursor / Claude Code，写操作入撤销栈1
+	AI 编程助手每次都要重新盲猜项目架构且容易破坏隐性约定
+	基于上述转译，CodeLabe 的整体系统架构应当遵循“双源真理 + 可再生缓存”的本地优先分层原则。下方架构图界定了零侵入数据源、三层混合分析引擎、松耦合语义总线与双端交互出口的职责边界。
+  
+
+这一架构的核心工程纪律在于将数据严格划分为“不可替代的人类资产”与“随时可重建的派生索引”1。你的源码仓库与 Markdown 知识库属于前者：CodeLabe 不应在源码仓库内塞入专有配置文件，也不应把笔记锁死在私有二进制数据库中——即便未来更换工具，所有架构思考、踩坑复盘与跨端协议依然以 100% 纯文本 Markdown 保存在硬盘上，可随时用 Obsidian 或任意编辑器打开1。相反，SQLite 数据库仅承担符号图谱、Leiden 社区聚类、Git 耦合指标、画布节点坐标和全文检索索引等“可再生缓存”职责，借鉴“案序”开启 WAL 模式并留存每日本地备份，既保障并发读写顺滑，又将核心知识资产的锁定风险降至最低1。
+竞品复盘与实证启示：吸取 Sourcetrail 停更教训与代码图谱生态红利
+在规划独立桌面开发工具前，复盘先驱项目的成败比盲目堆砌特性更重要。2021 年底停更的 Sourcetrail 曾是 C++ 开发者心中极具口碑的代码可视化工具23，而专注可视化架构地图的 CodeSee 在 2024 年被 GitKraken 收购后，其独立产品也已下线29。与此同时，2025–2026 年围绕 AI 编程助手涌现出一批基于 Tree-sitter 与 MCP 的代码知识图谱引擎（Graphify、GitNexus、CodeGraph、Serena、Repowise 等），但它们主要聚焦于 CLI、浏览器只读图谱或团队 CI 门禁，目前尚未见到一款将原生桌面空间画布、个人工程知识库、Git 演进防过期与可撤销本机 MCP融为一体的工具1。
+下表横向拆解七类最具参考价值的标杆项目，明确 CodeLabe 应当吸收的机制与必须避开的工程陷阱。
+
+
+对标项目
+	定位与技术底座
+	最值得吸收的核心机制
+	必须规避的局限与教训
+	许可协议参考
+	Sourcetrail（已停更）
+	原生 C++/Qt 桌面代码浏览器，内置 Clang 工具链 + SQLite6
+	三联交互视图（搜索 + 聚焦当前符号的局部关系图 + 代码片段）；边聚合（Bundled Edges）合并同类引用并标数字角标；类节点原地展开成员37
+	强依赖完整 Clang 编译索引，配置繁琐且在 MSVC 等异构编译环境下易出编译错误6；多语言静态分析维护成本过高；缺乏笔记与任务闭环导致沦为“仅入职看老代码时偶尔打开”的低频工具38
+	GPL-3.023
+	Graphify
+	Python + Tree-sitter + NetworkX + Leiden 聚类 + 可选 LLM39
+	三通道隐私边界（代码纯本地 Tree-sitter 零模型解析，文档/音视频可选语义抽取）；每条边显式标注 EXTRACTED / INFERRED / AMBIGUOUS 置信度；识别 God Nodes（核心枢纽节点） 与跨代码/文档连接40
+	输出偏静态快照（graph.json / graph.html / 报告），缺少常驻桌面端空间整理与项目管理体验1
+	开源 CLI + 托管云（公开资料分别标注 MIT / Apache-2.0，以仓库为准）39
+	GitNexus
+	Node.js 22/24 + 19 阶段 Tree-sitter 管线 + LadybugDB（原 KùzuDB）+ Sigma.js1
+	共享 Streamable HTTP MCP 服务端避免多会话重复起进程造成内存膨胀；impact 变更爆炸半径、route_map 前后端路由映射、重命名 plan_token 预演防误改；查询附带 staleness 分支新鲜度对象35
+	采用 PolyForm-Noncommercial-1.0.0 非商业许可；依赖较重 Node.js 与本地向量模型，大型仓库 .gitnexus/ 索引占 50–200 MB35
+	PolyForm-Noncommercial35
+	CodeGraph
+	Tree-sitter（19+ 语言）+ SQLite FTS + CLI/MCP 三合一29
+	100% 本地零云端，通过离线预索引前置发现成本（第三方技术博客测评称其可降低约 35% 成本并减少约 70% 工具调用）29；支持跨 Web 路由与原生桥接追踪29
+	无图形可视化画布33，缺乏人工知识沉淀与文档漂移管理
+	开源工具（详见官方仓库）
+	Serena MCP
+	桥接真实 LSP（含 clangd 等 20+ 语言）+ MCP + .serena/memories/44
+	不重复造编译器轮子，直接借力真实 LSP 做符号级精准定位、引用追踪与符号体编辑；跨会话项目记忆文件沉淀架构约定44
+	工具面较宽且偏底层实体粒度；一例社区遥测统计显示其会话调用率仅 35.4%，且 18.4% 的已解析符号查询仍退回整文件读取46；无持久化全局架构图谱1
+	MIT47
+	Swimm & Repowise
+	代码耦合文档（Swimm）与本地智能体代码库引擎（Repowise）4
+	Swimm 的 AST Smart Tokens 自动跟踪重命名与代码块迁移4；Repowise 的零大模型确定性文档漂移检查（doc-drift --check + 基线文件）、决策挖掘及 MCP _meta 过期信封26
+	偏团队 CI/PR 门禁与自动生成 Wiki，缺少面向个人全栈开发者的自由空间画布与排错案头
+	Swimm 商业 / Repowise AGPL-3.051
+	CodeScene & CodeCharta
+	Git 行为挖掘与三维代码城市指标可视化53
+	时间耦合（Temporal Coupling）揭露无静态依赖的隐性跨模块强耦合；技术债热点（Hotspots）定位高变更频次 × 高复杂度文件51
+	3D 城市视图在日常高频编码查资料时不如 2D 空间导图与卡片流直观顺手1
+	CodeScene 商业 / CodeCharta 开源51
+	复盘 Hacker News 等社区对 Sourcetrail 停更的讨论，能提炼出决定 CodeLabe 长期存活的核心产品规律：必须把“偶尔看图”改造成“每日高频工作闭环”38。Sourcetrail 虽然在拆解遗留 C/C++ 代码时备受赞誉，但因其只读分析定位、与主力 IDE 切换存在摩擦，且无法承载日常任务与排错沉淀，开发者熟悉代码后往往不再打开6。CodeLabe 将个人知识库、任务看板、排错案头与每日必用的 AI MCP 上下文引擎捆绑在同一底座上，天然具备每日高频打开的使用黏性。
+与此同时，2025–2026 年三项公开社区评测与遥测数据既印证了“预计算图谱 + 符号级查询”的显著 Token 收益，也暴露了必须正面解决的两大短板。下方复合仪表板汇总了这些关键实证对比。
+  
+
+解读上述数据时，应区分基准性质与适用边界。首先，开源社区基准仓库 vagkaratzas/token-consumption-benchmark 的分类测试表明，代码图谱工具（Graphify、CodeGraph）在结构导航类任务中分别削减了 75.1% 与 64.6% 的 Token，而 LSP 符号工具（Serena）在代码解释类任务中削减了 79.6%，呈现出“图谱擅长全局拓扑导航、LSP 擅长精准符号理解”的互补特征10；反观简单拼装检索上下文包的 archex，因捆绑开销反而使总 Token 上升 15.7%，警示我们切忌将大段原始文本粗暴塞入 MCP 响应10。
+其次，作者自发预印本 Codebase-Memory（arXiv 2603.27277，2026，尚未经过同行评审）在 31 个真实仓库上的评测指出，纯 SQLite 图谱虽能以约十分之一的 Token（约 1,000 vs 10,000）和 2.1 倍更少的工具调用达成 83% 的平均答题质量（在 19/31 门语言的枢纽节点识别与调用方排序上追平或超过文件探索代理），但文件探索代理仍在完整源码上下文任务（16/31 语言）与穷尽调用点检索（10/31 语言）上占优，且纯图谱在宏密集型 C 代码上得分跌至 0.58（对比探索代理 1.00），根源在于 Tree-sitter 不展开预处理器宏5。对于大量依赖条件编译（#ifdef）、Q_OBJECT/Q_PROPERTY 与模板元编程的 C++ 仓库，这直接说明纯语法树方案无法独立承担深度语义分析，必须搭配按需 clangd 补齐12。
+最后，Serena 仓库 Issue #1491 中一份覆盖 192 次会话的用户遥测数据显示，有 64.6% 的会话全程未触发 Serena 工具；而在已调用的 554 次已解析符号查询中，有 18.4%（102 次）随后在同一会话内回退到了普通 Read 读文件，且这批回退中有 80.8% 在原始查询中已包含函数体、83.3% 在后续读取中使用了 offset/limit 切片——说明代理拿到孤立函数体后，仍被迫二次拉取周边注释、头文件或相邻上下文46。尽管单份遥测样本不能代表所有配置，但它与 2026 年一篇行业博客的测算（单个臃肿 MCP 服务即可在开场注入 42,000–55,000 Tokens 的工具定义开销58）共同指向同一结论：CodeLabe 的 MCP 应克制工具数量，采用任务导向、一次返回符号+周边上下文+个人批注的高密度设计46。
+知识库与代码深度融合的六大高杀伤力机制与松耦合架构
+如果你已经沉淀出一套工程味极强的 doc/ 目录（例如 BOUNDARY.md、规范.md、验证记录/、问题记录.md、Cards/、当前任务.md、主题/、附件/、文档维护.md 与 交接.md）1，最大的陷阱是将这些文件名硬编码进 C++ 引擎——这会让软件退化为“绑定个人目录的脆弱脚本”，一旦换用其他笔记风格或打开英文开源仓库就会失灵1。借鉴“案序”以通用抽象原语配合行业模板的解耦方式，CodeLabe 应当把内核与目录习惯彻底拆开1。
+零绑定底座与三级抽象文档角色（Document Roles）
+CodeLabe 的核心层（VaultManager、GitTracker、MindMapView）对知识库目录结构保持零假设——任何仓库只要包含源码和任意散装 .md 文件，无需创建任何特定目录，即可直接运行代码导图映射、代码锚点跳转（兼容 code://repo/Symbol 伪协议与标准相对路径链接）、全文检索与 Git 漂移标黄1。在此底座之上，引擎抽象出五种路径无关的文档角色（Semantic Roles）：Constraint（架构红线与编码规范）、Verification（实测验证结论）、Hazard（踩坑雷区与历史妥协）、TaskSource（双向任务清单源）以及 TopicBoard（跨目录专题画布视角）1。一篇普通 Markdown 笔记可通过以下三级松耦合优先级获得角色能力：
+1. 文内 Frontmatter 或标签声明（路径无关，自由度最高）：在笔记头部声明 role: hazard 或正文带 #pitfall、#verify 标签；借助 Qt 6.8 新增的 QTextDocument::metaInformation(FrontMatter) 配合 yaml-cpp 解析，文件任意改名搬家能力依然随行1。
+2. 项目级 Glob 映射预设（存于本地 SQLite，仓库零侵入）：在项目设置中用通配符将目录映射至抽象角色。你可以把当前 doc/ 结构存为内置的第一套「个人工程流」预设（如 doc/BOUNDARY.md -> Constraint、doc/验证记录/** -> Verification、doc/主题/** -> TopicBoard、doc/当前任务.md -> TaskSource）；打开英文开源仓库时，只需将映射切换为 docs/adr/** -> Constraint，无需改动任何 C++ 代码1。
+3. 画布右键手动指定：看图时随手把任意普通笔记右键标成“雷区卡”或“规范”，映射关系记入本地 SQLite，连 Markdown 原文都无需修改一个字节1。
+同时，知识库默认以“只读索引”模式运行，凡涉及修改笔记原文件的回写功能（如看板拖拽勾选 - [ ] 或刷新巡检区块）均设为按项目显式开启的可选项1。开启回写时，切忌反序列化重写整篇文档（以免破坏原有排版、YAML 注释与键序），而应采用跨度保留写入（Span-Preserving Edit）策略——利用 yaml-cpp 的 Mark() 定位精确行号与文本跨度仅替换目标片段61，通过 Qt 的 QSaveFile 执行原子写盘，并在文件监听层搭配约 300–500 ms 的防抖与自写入屏蔽窗口，彻底防止文件损坏与监听死循环35。
+空间画布三级语义缩放与六大“活体知识”激活机制
+若把中等规模 C++ 仓库的所有文件、类与函数平铺在同一张画布上，界面瞬间就会沦为无法阅读的“毛线球”1。依托 QGraphicsView 缩放矩阵与“案序”的空间表达语法，CodeLabe 应当围绕三级语义缩放（Semantic Zooming）展开代码与知识的活体融合，如下图所示。
+  
+
+在这套松耦合底座与三层画布之上，六大融合机制能把你平时积攒的工程文档激活为驱动日常编码的活体引擎：
+第一，把架构边界文档变成“可执行架构红线”，补齐 C++ 生态长期空缺。 Java 生态有 ArchUnit、TypeScript 有 dependency-cruiser，而 C++ 社区长期缺乏成熟的架构守护工具（ArchUnit 维护者在 2019 年 Issue #242 中即明确表示未见到 C/C++ 等效替代品，直到近期才有 archcheck 等早期工具尝试切入）9。CodeLabe 既可参考 archcheck 与 Lakos 大规模 C++ 物理设计原则运行零配置的固有规则——包括物理依赖无环（对应 C++ Core Guidelines SF.9）、高扇入“上帝头文件”预警（archcheck 默认阈值为入度 >50）与过长 #include 链预警（默认深度 >10）9；又能解析 Constraint 角色文档（如 BOUNDARY.md）中的声明式约束（例如 engine -> !ui、core -> !QtWidgets），每次增量扫描自动碰撞真实依赖边，在画布上弹出刺眼的红色虚线标示越界，并在 AI 通过 MCP 准备改码前把对应红线注入返回结果，防止 AI 破坏分层架构1。
+第二，以“AST 语义锚点 + Git 漂移基线”实现防过期文档与验证绿盾。 仅绑定“文件路径 + 行号”的文档链接在代码高频提交下极易断链1。CodeLabe 借鉴 Swimm 的 AST 跟踪与 Repowise 的零模型确定性校验4，为被引用符号建立复合锚点：全限定符号名 + 规范化参数签名（若启用 clangd/SCIP 则升级为 Clang USR 或 SCIP 描述符）+ 剥离空白与注释后的 AST 函数体哈希（body_hash）1。当 libgit2 检测到新提交时，结合 git_diff_find_similar 重命名识别进入四态判定25：仅因上方增删代码导致行号偏移或文件移位时静默自愈；仅改注释或格式时保持绿灯；函数体 body_hash 或接口签名发生实质改动时触发琥珀色“文档过期 / 验证被击穿”告警（覆盖该函数的 验证记录/ 绿盾瞬间转琥珀，精确指出哪几项实测结论失效）；符号被删除时亮红灯断链1。同时引入 Repowise 式的基线快照机制（Baseline），允许接手存量老仓库时一键将既有历史漂移收进基线，只针对新提交引入的增量漂移发出提醒，避免告警疲劳36。
+第三，叠加“雷区滤镜（Scar Mode）”与跨前后端“契约桥接卡片”。 Hazard 角色文档（如 问题记录.md 与 Cards/）沉淀的是死锁、野指针与协议边界等高成本排查经验1。画布工具栏提供一键切换的“雷区滤镜”，隐去常规调用线，直接按关联踩坑卡数量给 C++ 类节点着色并贴上“案序”式警示贴纸；悬停节点或本地修改雷区代码时，状态栏与 MCP 自动弹出历史避坑要点1。针对前后端全栈开发痛点，画布专门设计跨端契约桥接节点：左侧挂前端 View/JS/TS/QML 交互入口，右侧连 C++ 后端 Handler 与存储层，中间借鉴“案序”支持 Ctrl+V 直接将时序图、火焰图或 Wireshark 抓包截图落盘至 附件/ 目录并生成可拖拽图片卡片，以虚线标明通信协议或 IPC 契约，一眼贯通两端1。
+第四，让 Markdown 任务源双向驱动“案序四视图”与 Git 交付闭环。 若在看板里重复手工录入任务，个人工具往往两周内就会被弃用1。CodeLabe 直接监听并解析 TaskSource 文档（如 当前任务.md）中的标准复选框与轻量标签（如 - [ ] 重构渲染管线 @branch:feat/render @due:2026-06-10），零冗余同步至卡片、列表、看板与甘特图时间轴四视图1。时间轴完整承袭“案序”的排期细节：支持任务前后依赖连线与提前/推后天数，后项早于前项自动标红并计数冲突，进度落后于当前时间标琥珀色，里程碑直接对齐真实 Git Branch 与 Tag1。当 libgit2 监测到对应特性分支合入主干时，自动提示是否反向勾选 Markdown 任务，并基于本次 Diff 草拟摘要追加至开发记录1。
+第五，打造“活体规范废止追踪”与一键“时空胶囊”交接快照。 借鉴“案序”资料库广受好评的标准废止替代追踪，为 规范.md 条文赋予轻量编号与状态（现行 / 已废止 → 替代编号）；旧条文标为废止后，全库反查仍在引用旧规范的 Cards 与代码批注，且 MCP 仅向 AI 推送当前目录生效的现行规范以节省上下文1。此外，随时可一键汇总图谱引擎算出的核心枢纽类、未闭环雷区卡、进行中任务与近 30 天 Git 高频改动热点，自动填充 交接.md 骨架——即便纯个人使用，这也是留给三个月后重返旧项目的极速热启动指南1。
+第六，用全局“案头收集箱”打通调试碎片到复盘卡的最后一公里。 复刻“案序”案头先收纳再整理的低摩擦理念，设置全局快捷键随时呼出轻量收集窗1。遇到段错误堆栈、ASan 内存报告或临时调试命令时随手丢入，绝不打断编码思路；等 Bug 修复并执行 git commit 时，一键触发本地 AI 助手读取此次 Git Diff 与案头暂存碎片，自动凝练成结构化“排错复盘卡”，直接钉在当时出事的 C++ 类节点旁边1。
+核心引擎关键技术设计：三层渐进解析、Git 行为智能与中文搜索避坑
+产品构想能否成为每日主力工具，取决于底层引擎在十万行 C++ 仓库上是否秒开、解析是否诚实可靠、中英文混搜是否精准。以下四项核心设计均经过行业开源实践与实证数据校准。
+三层渐进式 C++ 解析引擎与双轨置信度图谱
+C++ 的预处理器宏、条件编译（#ifdef）、函数重载、模板特化以及 Qt 特有的 Q_OBJECT/Q_PROPERTY/Q_INVOKABLE 元对象系统，决定了单一静态分析器很难同时兼顾“零配置秒开”与“编译器级精准”7。借鉴渐进置信度协议（LIP）、分层后端架构（CKB）与 Codebase-Memory 的经验，CodeLabe 宜采用三层渐进混动解析管线5：
+1. Tier 1 — 秒开零配置基础层（常驻默认开启）：以 Tree-sitter（初期内置 tree-sitter-cpp、tree-sitter-cmake，后期按需扩展 ts/qmljs）配合 XXH3 内容哈希实现文件级增量更新，无需编过代码即可秒出文件/类/函数骨架5。对于 C++ 头文件搜索路径与构建目标依赖，不要仅靠目录路径猜测，而应直接读取 CMake File API（codemodel v2） 输出的结构化构建真相 JSON（需注意 CMake File API 规则：无源文件的纯 INTERFACE 头文件库不会出现在 codemodel 中，需由 CMakeLists.txt AST 补齐）8。同时内置轻量 Qt 宏微提取器，专门识别 Q_PROPERTY、Q_INVOKABLE 与函数指针式 connect(...)，补足通用 tree-sitter-cpp 对 Qt 元对象语法的解析盲区57。
+2. Tier 2 — 按需编译器真相层（懒加载 clangd LSP）：平时不跑全量 Clang 索引；仅当用户放大至符号层、右键查询某 C++ 类的精确继承树/虚函数重写/模板调用链，或排查宏密集区域时，在后台按需拉起本机 clangd 进程（读取 compile_commands.json——注意 Windows 下原生 Visual Studio 生成器不输出该文件，应配合 Ninja/CMake 预设生成68），通过标准 LSP 3.17 的 textDocument/prepareCallHierarchy、callHierarchy/incomingCalls/outgoingCalls 与 textDocument/prepareTypeHierarchy 精准补全语义边，并缓存结果至 SQLite69。
+3. Tier 3 — 可选离线精确索引导入层（SCIP 协议）：面向超大型仓库，预留 Sourcegraph SCIP（scip-clang / scip-typescript）Protobuf 索引文件的无依赖导入接口7。由于完整 SCIP 批处理索引在超大型仓库（>10 万文件）上往往需要 30–90 分钟7，它不适合作为实时编辑底座，但作为可选离线叠加层，其人类可读的稳定符号 URI 对 C++ 重载与模板锚定极具价值7。
+在图谱建模上，应全面引入 Graphify 的诚实置信度标签体系与 Leiden 社区发现算法41。每条边强制标注置信类别：EXTRACTED（AST、clangd 或 CMake 明确提取的硬事实，画布渲染为实线，置信度 1.0）、INFERRED（名称启发式、前端路由匹配或 AI 推理出的隐式调用与跨端业务流，渲染为带文字说明的虚线，附带 0.0–1.0 置信度分）以及 AMBIGUOUS（宏展开或重载歧义导致的不确定边，挂人工复核标记）41。远景架构层自动聚类子系统时，应优先采用 Leiden 算法而非 Louvain 算法：Traag 等人（2019）已揭示 Louvain 贪心优化可能产出内部完全不连通的“拼凑社区”，而 Leiden 在局部移动与图聚合之间增设精炼阶段（Refinement Phase），严格保证自动聚出的子系统内部连通，同时通过基于队列的快速局部移动显著降低重复遍历开销74。
+预印本 Codebase-Memory（2026）对同构原生架构（单二进制 C 实现 + Tree-sitter + XXH3 增量同步 + SQLite）的基准测试，为这套本地引擎的性能量级提供了清晰参照。
+  
+
+Git 行为挖掘：时间耦合过滤与 AI 协作口径修正
+嵌入 libgit2 的价值远不止追踪文档过期，更能发掘纯静态分析看不见的架构演化信号1。基于 Adam Tornhill 在 Your Code as a Crime Scene 中的经典方法，以及 code-maat、CodeScene 与 2026 年开源工具 obscene 的工程参数实践，如果两个毫无 #include 或静态调用关系的模块反复在同一次 Commit 中一起修改，说明它们之间潜伏着隐性契约或架构泄漏（例如前端协议结构与后端解析器、或隐式全局状态依赖）1。为过滤噪声，建议默认启用三道经验门槛（需知这些阈值源于工程经验判断而非学术定值53）：剔除同目录文件对以聚焦跨子系统隐性耦合；跳过单次修改文件数 >20 的批量提交以排除全局格式化干扰；设置单文件最低历史提交门槛（code-maat 默认为 5 次，CodeScene 在更大仓库上采用 10 次），并在针对当前 Diff 弹出轻提醒时采用 ≥50% 耦合度门槛，而在画布上绘制常驻橙色警示线时收紧至 ≥70% 以维持高信噪比53。
+在技术债热点识别方面，可借鉴 Repowise 的启发式策略，将 Git 变更频次（Churn）与 Tree-sitter 算出的复杂度指标交叉，把同时落入变更频次与复杂度前 25% 的文件标为热点高危区51。同时需要吸纳 obscene 文档中一项很具时代感的修正提醒：在广泛使用 AI 编程助手（大量 Co-authored-by 署名为 AI）或 Squash Merge 的仓库中，传统的“次要贡献者数量（Minor Authors）”等团队归属指标与代码缺陷的相关性会被显著削平53。因此，面向个人全栈开发的 CodeLabe 应聚焦于变更频次 × 复杂度热点与跨子系统时间耦合，不必在单人或人机协作仓库上耗费精力计算失真的人数分散度指标。
+SQLite WAL 与 FTS5 中文（CJK）+ C++ 符号检索的隐藏大坑
+本地 C++ 桌面端采用 SQLite（WAL 模式）+ FTS5 全文检索十分自然，但中英文技术笔记与 C++ 符号混搜存在两个极易踩中的静默漏检陷阱13。首先，SQLite FTS5 默认的 unicode61 分词器按空白与标点切分，不仅会把无空格中文短句视作单个超长词元、把 C++ 剥离成字母 c、把 SQLITE_ERROR 切碎为 sqlite 与 error14，还会在特定汉字上出现静默丢弃。例如开源项目 NousResearch/hermes-agent Issue #14829 的真实数据库排查记录显示，在默认 unicode61 下搜索中文词“中欧红利”仅命中 37/211 条（覆盖率 17.5%）、搜索“昨晚”仅命中 2/16 条（12.5%）、搜索“半夜”甚至为 0/2 条（0%）13。其次，直接切换内置 trigram 分词器虽能借助三字符滑动窗口改善三字及以上中文查询，但在不额外叠加慢速 LIKE 回退扫描的情况下，所有双字中文工程高频词（如“死锁”“重连”“画布”“定稿”“红线”“内存”）在纯 trigram 索引中都会静默漏检14。
+为在不引入约 30 MB 外部中文词典（避免膨胀安装包与专业新词 OOV 漏切）的前提下解决该问题14，最优雅的原生 C++ 做法是在存储层注册一个轻量级自定义 FTS5 重叠双字（Overlapping Bigram）+ 技术符号保留分词器（思路与 fts5-cjk 及多语种嵌入式 BM25 实践一致）14。入库前先做全角转半角与大小写规范化；对连续英文/数字及保留符号组合（如 C++、QGraphicsView、std::unique_ptr）同时索引完整词元与驼峰/双冒号子串；对连续中文/CJK 字符串仅发射重叠 2-gram（例如“断线重连”拆为 断线、线重、重连，不盲目发射单字 1-gram 以避免“的”“是”“一”撑爆倒排索引）14；再辅以常规 B-Tree 索引的精确符号前缀表和项目/角色标量过滤，确保双字中文踩坑笔记与 C++ 符号都能在毫秒级精准召回5。
+本机双向 MCP 协议设计：2026 规范、防上下文膨胀与抗 DNS 重绑定安全防线
+“案序”在 AI 路线上的克制极为明智：软件自身不内嵌、不捆绑大模型，而是作为本机 MCP Server 对接用户已有的 Cursor、Claude Code、Codex 等客户端1。对 CodeLabe 而言，这不仅省去维护多模型 API 的包袱，更是实现“代码第二大脑反向赋能 AI 写代码”的核心杠杆：你在画布上标定的架构红线、雷区卡与跨端协议链路，是外部大模型单靠盲读源码极难准确还原的高价值私有上下文1。
+传输演进与抗 DNS 重绑定纵深防御
+在协议传输层，MCP 规范已于 2025 年 5 月弃用旧版 HTTP+SSE 传输，全面转向 Streamable HTTP（单一 MCP 端点承接 POST/GET 并按需升级 SSE 流），同时保留 stdio 模式18。对于常驻桌面的 CodeLabe，参考 GitNexus 的实践，主推共享本机 Streamable HTTP 服务端（例如监听 127.0.0.1 指定端口），让同时开启的 Cursor、Claude Code 终端和桌面客户端共用同一份内存图谱与 SQLite 连接，避免 stdio 模式每开一个会话就重复起进程消耗内存；对于仅支持 stdio 或更看重进程管道隔离的客户端，可附带极轻量 stdio/Unix Domain Socket 代理桥接17。
+然而，2025 年底至 2026 年爆发的多起本地 MCP 漏洞——涵盖官方 Python SDK（CVE-2025-66416）81、TypeScript SDK（CVE-2025-66414）80、官方 Rust SDK rmcp（CVE-2026-42559）16 以及 @zereight/mcp-gitlab（CVE-2026-61568）17——清楚揭示了一条安全底线：仅仅将 TCP 监听器绑定到 127.0.0.1 绝不等于安全。 攻击者只需架设带极短 TTL 的恶意域名发起 DNS 重绑定（DNS Rebinding），即可绕过浏览器同源策略向受害者本机回环端口发送携伪造 Host 的请求，在无 CORS 预检阻拦下静默读取本地代码知识或触发工具写操作16。
+因此，CodeLabe 在 Qt QTcpServer 入口必须强制落实以下五重安全防线：
+1. 严格回环绑定：仅监听 QHostAddress::LocalHost（127.0.0.1），严禁绑定 0.0.0.01。
+2. 强制 Host 与 Origin 固定白名单双重校验：绝不能只检查 Origin == Host（在 DNS 重绑定攻击中两者虽然一致，但同为攻击者域名）19。服务端必须把入站 Host 与存在的 Origin 头分别比对至写死的本地回环白名单（仅允许 127.0.0.1:<port> 与 localhost:<port>），不匹配一律立即返回 HTTP 403 Forbidden17。
+3. 本机高熵 Bearer 令牌鉴权：首次启动生成随机密钥存于本机受保护配置，所有 HTTP 请求强制校验 Authorization: Bearer <token>，并提供“案序”同款的一键写入 Cursor / Claude Code 配置文件能力19。
+4. 三档权限硬闸门与服务端执行拦截：保留“关闭 / 只读 / 可读写”三档全局权限开关；处于“只读”档位时，服务端既在工具清单中全局隐藏写工具，也在执行路由层硬性拒绝写请求，绝不依赖客户端协议注解充当访问控制24。
+5. 写入边界锁定与 QUndoStack 全链路撤销：写操作严格限制在受控 Markdown 知识库目录与画布元数据内，绝不直接改写用户源码仓库，且每次单步或批量 AI 写入全部封装为 QUndoCommand 压栈，支持在“最近操作”面板一键逐条或整批撤销1。
+精简任务级工具面与 2026 MCP 规范注解
+为同时规避臃肿工具集带来的上下文膨胀58 与细碎符号查询触发的二次读文件回退46，CodeLabe 默认仅暴露 7 个任务导向的高密度核心工具1。每个工具严格按照 MCP 2025-03-26 至 2026-07-28 规范显式填写 ToolAnnotations（readOnlyHint、destructiveHint、idempotentHint、openWorldHint）——帮助受信任客户端对纯读工具免弹窗并行执行、对写工具保持审慎确认84；每次响应附带 Repowise 式的 _meta 新鲜度信封（indexed_commit、staleness、stale_warning）35；同时在对接 2026-07-28 规范客户端时，按版本协商提供一致的 tools/list（权限档位全局切换时通过变更通知刷新而非按连接各异）、ttlMs 缓存提示及 structuredContent / resultType 契约88。
+
+
+MCP 工具名
+	核心任务能力与防回退增强设计
+	2026 ToolAnnotations 显式配置
+	权限档位要求
+	get_architecture_map
+	返回 Leiden 子系统聚类、核心枢纽类（God Nodes）、跨模块时间耦合与架构红线违规汇总，作为 AI 探索仓库的首选入口1
+	readOnlyHint: true, openWorldHint: false
+	只读及以上
+	inspect_symbol_context
+	一次往返返回目标符号定义、前后可配上下文行（缓解二次 Read 回退）、360° 调用/继承关系（标注 EXTRACTED/INFERRED）及自动挂载的 Constraint 红线与 Hazard 雷区警告1
+	readOnlyHint: true, openWorldHint: false
+	只读及以上
+	analyze_change_impact
+	基于当前未提交 Diff 或指定符号，计算上游爆炸半径（受影响调用链）、被击穿的 Verification 验证记录以及可能过期的关联文档列表1
+	readOnlyHint: true, openWorldHint: false
+	只读及以上
+	search_code_and_notes
+	调用双轨 FTS5（CJK Bigram + 精确符号索引）混合检索代码符号、个人 Markdown 笔记与历史踩坑卡，按角色与模块过滤1
+	readOnlyHint: true, openWorldHint: false
+	只读及以上
+	get_active_rules_and_tasks
+	按当前操作目录精准返回生效的现行 规范.md / BOUNDARY.md 条文（过滤已废止条文）与进行中任务，极省上下文 Token1
+	readOnlyHint: true, openWorldHint: false
+	只读及以上
+	create_postmortem_card
+	结合最近 Git Diff 与“案头收集箱”报错堆栈，在知识库生成新排错复盘卡并锚定至画布对应类节点（纯新增，不覆盖旧文件，压入 QUndoStack）1
+	readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false
+	可读写
+	add_inferred_canvas_link
+	在画布上补充一条由 AI 推导的跨层/跨端隐式业务虚线（强制标注 INFERRED 与置信度理由），不触碰源码，压入 QUndoStack 支持一键撤回1
+	readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false
+	可读写
+	Windows 与 macOS 双端 Qt 6 工程落地与性能避坑指南
+作为同时运行在 Windows 与 macOS 上的高频桌面生产力工具，UI 框架与渲染管线的取舍直接决定开发维护成本与日常流畅度。对于集成超大规模矢量节点画布、代码/Markdown 高亮预览、符号大纲树与多面板工作台的 CodeLabe，纯 Qt 6 Widgets（QWidget + QGraphicsView）明显比 Qt Quick/QML 或混搭方案更契合工程需求1。
+具体而言，首先应避免通过 QQuickWidget 将 QML 嵌入 QMainWindow 的混合方案：Qt 官方文档明确指出，QQuickWidget 至少会引入一次额外的离屏纹理渲染通道（增加 GPU 片元开销），且会在所有平台上强制禁用 Qt Quick 的多线程渲染循环（使 vsync 驱动动画优势失效），同时不支持 QGraphicsEffect 且必须避免调用 winId()22。其次，不要为了省事渲染 Markdown 或图谱而引入基于 Chromium 的 QtWebEngine——它不仅会打包整套浏览器内核显著拉高分发体积与内存占用（Qt 打包指南估算仅剔除 QtWebEngine 等冗余模块即可节省 10–50 MB+ 空间）90，也背离了“案序”约 10 MB 级别、秒开轻量的桌面软件质感1。在窗口停靠架构上，原生 QDockWidget 受困于不可移除的中央控件且不支持整组标签拖拽与侧边自动隐藏，推荐直接采用已被 Qt Creator 4.12+ 与 Qt Design Studio 生产验证的 Qt-Advanced-Docking-System（ADS）（无病毒式 GPL 条款，支持 Qt 6、多屏浮动、侧边自动隐藏与工作区视角序列化）；需要注意 ADS 的官方 CI 侧重 Windows 与 Linux，因此在 macOS 上需重点实测原生标题栏与拖拽手感，若未来计划向 Qt Quick 迁移或需要更深入的跨平台停靠商业支持，KDAB 的 KDDockWidgets 是成熟的备选方案91。
+在 Windows（Qt 6 默认启用 Per-Monitor DPI Aware V295）与 macOS Retina 屏上把 QGraphicsView 节点画布调优至 60fps 丝滑且文字锐利，建议严格执行以下工程核对清单：
+1. 默认坚守 CPU 光栅化（QPainter Raster），勿盲目套用 QOpenGLWidget：社区性能案例显示，QOpenGLWidget 视口在部分绘制场景下帧率未必优于默认光栅引擎（有实测案例称其 FPS 反而低近 20%，具体取决于负载形态）20；更关键的是，Qt 6 官方文档指出 OpenGL 视口会限制 QGraphicsProxyWidget 的使用且与部分样式和 QGraphicsEffect 存在兼容问题21。保持默认 CPU 光栅视口配合 SmartViewportUpdate / MinimalViewportUpdate 局部重绘，既跨双端最稳定，又能确保 Retina 屏上中英文代码文字极度锐利1。
+2. 动态切换场景索引并锁定 BSP 树深度：静态浏览数千个节点时采用 BspTreeIndex，并调用 setBspTreeDepth() 固定树深（默认值 0 会在节点规模变动时触发内部反复重调导致掉帧）98；在自动布局重排或大批量节点动画期间临时切为 NoIndex，结束后切回 BspTreeIndex96。
+3. 借助 levelOfDetailFromTransform() 与 minimumRenderSize 落地语义缩放：在自定义 QGraphicsItem::paint() 中读取缩放细节级别决定渲染层次（远景仅画子系统色块与主标题，中景画类卡片与徽章，近景展开成员列表），并配置 QGraphicsScene::setMinimumRenderSize() 自动跳过过小微粒的绘制98。
+4. 缓存 QPainterPath 并极简化 shape()：鼠标每次移动，场景引擎都会调用图元的 shape() 执行碰撞测试（即便图元已禁用）20。预缓存所有贝塞尔曲线与圆角卡片路径、默认令 shape() 返回极简包围盒并对静态复杂卡片启用 DeviceCoordinateCache，社区优化案例显示仅此即可显著降低鼠标移动开销（有案例提升近 40% 帧率）20。
+5. 补齐 macOS 触控板与编辑器细节：务必关闭 QGraphicsScene::focusOnTouch，防止 macOS 触控板轻触手势触发意外的焦点转移98；代码与 Markdown 侧边预览器基于 QPlainTextEdit 集成 Tree-sitter 增量语法高亮（参考 Qt-TreeSitterHighlighter 模式）100，确保超大单文件秒开无卡顿。
+6. 严控图布局规模与开源协议边界：架构层与模块层的分层有向图布局仅针对局部聚焦子图（通常几十至数百节点）运行，可自研轻量 Sugiyama 分层算法或集成 Graphviz（Eclipse Public License）——实测 Graphviz dot 引擎在超过约 2,000 个有向节点时容易变慢，这与我们“默认局部聚焦展开、绝不一次铺满两千节点”的交互原则正好契合101。若未来打算 MIT 开源或商业发布，须通过 windeployqt / macdeployqt 动态链接 Qt 6 以履行 LGPL-3 义务103，并避免混入 GPL/AGPL 或 PolyForm-Noncommercial 依赖代码23。
+分阶段演进路线图与个人全栈开发风险控制
+“AST 解析引擎 + Git 行为挖掘 + 矢量空间导图 + 双向 Markdown 知识库 + 四视图排期 + 安全本机 MCP”合在一起相当于五个独立软件的工程量1。作为单兵作战的全栈 C++ 工程师，防止项目半途夭折的最有效策略是狠心切分里程碑，保证每一阶段结束都交付一个当天就能在主力研发工作流里用起来的实用版本1。
+
+
+演进阶段
+	核心交付目标与功能范围
+	最小闭环验收标准
+	刻意砍掉的非当前需求（防蔓延）
+	Phase 1：可用骨架与防过期 MVP
+	基于 CMake + vcpkg 搭通 Windows/macOS 双端构建；落地 Tier 1（Tree-sitter cpp/cmake + CMake File API + XXH3 增量）；实现 SQLite WAL + CJK Bigram FTS5；Qt 6 + ADS 三联主界面（左侧树 + 中间 QGraphicsView 目录成图/边聚合/空格预览 + 右侧 Markdown 预览）；libgit2 检测 HEAD 变动实现 AST 锚点自愈与文档过期标黄1
+	参照同构原生引擎基准量级（约 4.9 万节点冷索引约 6 秒5），在现役中型 C++ 仓库实现数秒级出图；可给任意类挂纯 .md 笔记并拉跨目录引用线；改完某函数体并提交后，对应笔记自动亮黄灯且行号偏移不断链
+	暂不做四视图排期、暂不接入 clangd、暂不做 MCP 与任何 Markdown 自动回写
+	Phase 2：活体知识引擎与本机安全 MCP
+	引入 Leiden 子系统聚类与三级语义缩放；实现五类抽象文档角色与「个人工程流」Glob 预设（激活架构红线违规雷达、验证绿盾击穿、雷区滤镜）；按需懒加载本机 clangd LSP 补全精确继承/调用链；落地带 Host/Origin 防重绑定与令牌校验的 Streamable HTTP MCP Server（7 工具 + ToolAnnotations + QUndoStack）；新增全局快捷键“案头收集箱”与 A 键圆盘快捷菜单1
+	Cursor 或 Claude Code 连入本机 MCP，单次查类自动带回架构红线与历史雷区卡；底层出现 #include 越界触发画布红虚线；修完 Bug 后由 AI 结合案头碎片一键生成复盘卡并可一键撤销
+	暂不做多仓库联邦查询、暂不做云同步加密、暂不做 SCIP 批量导入
+	Phase 3：全栈研发控制台与行为演化
+	实现“案序”同款四视图（多仓库健康度卡片、列表、看板、甘特图时间轴冲突标红），接入显式开关的 Span-Preserving Markdown 双向回写；上线 libgit2 跨子系统时间耦合橙线与 Top 25% 技术债热点滤镜；扩展前端 ts/js/qmljs Tree-sitter 语法支持跨端契约桥接卡片与截图直贴 附件/；可选接入 scip-clang 与一键生成 交接.md 时空胶囊1
+	看板拖拽安全回写 当前任务.md 且保留原文注释排版；分支合入主干触发开发记录草稿提示；一张专题画布贯通前端交互、IPC 协议截图与 C++ 后端实现
+	个人阶段不自建端到端加密云同步后端（直接借助 Git / Syncthing 同步纯 Markdown 知识库即可），待未来决定公开产品化再行规划
+	从落地第一步来看，最稳妥的做法是立刻挑选你手头一个最熟悉、仍在高频迭代的中型 C++ 仓库作为“试验田”，按 Phase 1 先跑通“零假设 Markdown 锚点 + Tree-sitter/CMake 图谱 + libgit2 函数体哈希漂移标黄”这条最小高价值闭环1。只要第一版每天都能帮你省下反复翻找笔记、核对代码边界的时间，后续叠加的抽象语义角色、雷区滤镜与双向 MCP 就会在真实痛点驱动下自然演进为一套高度贴合个人研发节奏的软件工程操作系统。
+引用的著作
+1. 案序：全新项目与文件管理软件正式发布, uploaded:案序：全新项目与文件管理软件正式发布
+2. https://anxuapp.com/features/files/
+3. https://anxuapp.com/features/mindmap/
+4. How Swimm Automates Internal Code Documentation for Developers, https://dmanikh.com/how-swimm-automates-internal-code-documentation-for-developers/
+5. Codebase-Memory: Tree-Sitter-Based Knowledge Graphs for LLM, https://arxiv.org/html/2603.27277v1
+6. Better code understanding with Sourcetrail - C++ Stories, https://www.cppstories.com/2017/10/sourcetrail/
+7. Protocol Specification — LIP Docs, https://lip-sigma.vercel.app/docs/spec
+8. CMake and Bazel C++ Firmware CycloneDX SBOM Guide | Emporavo, https://emporavo.com/cra/cmake-bazel-cpp-firmware-cyclonedx-sbom
+9. archcheck/docs/architecture-spec.md at master - blurman-ai - GitHub, https://github.com/blurman-ai/archcheck/blob/master/docs/architecture-spec.md
+10. token-consumption-benchmark/REPORT.md at main - GitHub, https://github.com/vagkaratzas/token-consumption-benchmark/blob/main/REPORT.md
+11. Tree-Sitter-Based Knowledge Graphs for LLM Code Exploration via, https://arxiv.org/pdf/2603.27277
+12. Vertskim by MyKa322 - Glama, https://glama.ai/mcp/servers/MyKa322/Vertskim
+13. FTS5 unicode61 tokenizer silently drops CJK characters, LIKE, https://github.com/NousResearch/hermes-agent/issues/14829
+14. Flutter Multilingual BM25 Full-Text Search with ToStore: CJK & Exact, https://dev.to/catherine_owens_rose/flutter-multilingual-bm25-full-text-search-with-tostore-cjk-exact-symbols-1e3m
+15. Setting Up a Development Environment · Engineering Agent Memory, https://inferloop.dev/claude-mem-en/dev-setup/
+16. CVE-2026-42559 — DNS rebinding in the rmcp Streamable HTTP, https://github.com/joaovicdev/CVE-2026-42559
+17. CVE-2026-61568: mcp-gitlab CSRF Vulnerability via DNS Rebinding, https://www.sentinelone.com/vulnerability-database/cve-2026-61568/
+18. Transports - What is the Model Context Protocol (MCP)?, https://modelcontextprotocol.io/specification/2025-11-25/basic/transports
+19. Localhost Is Not a Boundary: DNS Rebinding and Host Authorization, https://docs.gofiber.io/blog/fiber-v3-dns-rebinding-host-authorization/
+20. 提供GraphicsView框架的性能的要点 - 坚持QtQML - QTCN开发网, http://www.qtcn.org/bbs/apps.php?q=diary&a=detail&did=3494&uid=121778
+21. QGraphicsView Class | Qt Widgets | Qt 6.12.1, https://doc.qt.io/qt-6/qgraphicsview.html
+22. PySide6.QtQuickWidgets.QQuickWidget - Qt for Python, https://doc.qt.io/qtforpython-6/PySide6/QtQuickWidgets/QQuickWidget.html
+23. Sourcetrail - Wikipedia, https://en.wikipedia.org/wiki/Sourcetrail
+24. https://anxuapp.com/features/agent/
+25. libgit2/docs/changelog.md at main - GitHub, https://github.com/libgit2/libgit2/blob/main/docs/changelog.md
+26. Documentation as Code: Workflow, Tools and Drift Checks - Repowise, https://repowise.dev/blog/guides/documentation-as-code
+27. Why MCP's Move Away from Server Sent Events Simplifies Security, https://auth0.com/blog/mcp-streamable-http/
+28. Prior art - Codegraph, https://codegraph.biz/docs/explanation/prior-art/
+29. codegraph: The MCP-Native Code Knowledge Graph for AI Agents, https://www.bighatgroup.com/blog/codegraph-2026-05-26/
+30. Sourcetrail - free and open-source interactive source explorer - GitHub, https://github.com/coatisoftware/sourcetrail
+31. Awesome-Developer-Analytics-Platform/README.md at main - GitHub, https://github.com/ishandutta2007/Awesome-Developer-Analytics-Platform/blob/main/README.md
+32. Best application modernization software & tools in 2026 - Pixelmatters, https://www.pixelmatters.com/insights/application-modernization-software
+33. What's the differcence between gitnexus and codegraph? · Issue #344, https://github.com/colbymchenry/codegraph/issues/344
+34. GitHub - Graphify-Labs/graphify: Turn any codebase, with its docs, https://github.com/Graphify-Labs/graphify
+35. https://hoangyell.com/gitnexus-explained/
+36. Gates in CI · repowise docs, https://repowise.dev/docs/ci
+37. Sourcetrail/DOCUMENTATION.md at master - GitHub, https://github.com/CoatiSoftware/Sourcetrail/blob/master/DOCUMENTATION.md
+38. https://news.ycombinator.com/item?id=28637193
+39. Graphify vs GitNexus vs CodeGraph — Which Code ... - YouTube, https://www.youtube.com/watch?v=-Fb1SBC_nmg
+40. zhouwudong/graphify - Gitee, https://gitee.com/zhouwd/graphify/blob/v4/README.md
+41. Graphify: The Knowledge Graph That Ends Your Codebase's “Token, https://medium.com/jin-system-architect/graphify-the-knowledge-graph-that-ends-your-codebases-token-tax-819b77f2ec58
+42. Graphify: Turn Any Folder Into a Knowledge Graph Your LLM Can, https://jocheojeda.com/2026/06/09/graphify-turn-any-codebase-into-a-knowledge-graph-for-llms/
+43. What Is a Code Knowledge Graph? Graphify Explained with a City, https://ihatereading.in/blogs/what-is-a-code-knowledge-graph-graphify-explained-with-a-city-map
+44. oraios/serena: A powerful MCP toolkit for coding, providing semantic, https://github.com/oraios/serena
+45. Serena MCP: The Free, Open-Source Coding Assistant That Rivals, https://blog.aicu.life/posts/serena-mcp-the-free-open-source-coding-assistant-that-rivals-premium-ai-tools/
+46. real-usage data on Serena adoption and find_symbol fallback, https://github.com/oraios/serena/issues/1491
+47. Optimized Serena MCP Server with enhanced performance ... - GitHub, https://github.com/Raheem-19/serena-optimized
+48. Introduction to and Evaluation of Code Graph Tools for Large, https://vnptit.vn/en/news/introduction-to-and-evaluation-of-code-graph-tools-for-large-codebases
+49. repowise — Claude MCP Server, https://www.claudemarketplace.net/mcp/repowise
+50. Swimm alternatives for automated documentation updates - Thally, https://thally.io/blog/swimm-alternatives
+51. repowise - PyPI, https://pypi.org/project/repowise/0.10.0/
+52. Best Enterprise AI-Augmented Code Modernization Tools of 2026, https://sourceforge.net/software/ai-augmented-code-modernization-tools/for-enterprise/
+53. obscene/README.md at main - wbern - GitHub, https://github.com/wbern/obscene/blob/main/README.md
+54. Code Mapping & AI Tools for Modern Development - Developex, https://developex.com/blog/intelligent-codebase-tools/
+55. CodeCharta is a visualization tool that transforms complex ... - GitHub, https://github.com/maibornwolff/codecharta
+56. clangd and Language Servers: History, Architecture, LSP, and How, https://gist.github.com/MangaD/d89cce2d1b01def0c20165f31976fce8
+57. julie-extractors/docs/languages/cpp-qt.md at main · anortham/julie, https://github.com/anortham/julie-extractors/blob/main/docs/languages/cpp-qt.md
+58. MCP Enrichment Setup Time and Cost for Claude Code 2026, https://www.vibeprospecting.ai/blog/mcp-enrichment-setup-time-and-credit-cost-for-claude-code-2026-for-revops-teams
+59. Fix MCP Token Bloat: Tool Search & Code Mode (Cut 80%+) - camelAI, https://camelai.com/blog/fix-mcp-token-bloat-code-mode
+60. Text editing improvements in Qt Quick, https://www.qt.io/blog/text-editing-improvements-in-qt-quick
+61. pulp/.agents/skills/import-design/SKILL.md at main ... - GitHub, https://github.com/Generous-Corp/pulp/blob/main/.agents/skills/import-design/SKILL.md
+62. Releases · GIBIS-UNIFESP/wiRedPanda - GitHub, https://github.com/GIBIS-UNIFESP/wiRedPanda/releases
+63. Changelog - GridLock - HPCDebug.com, https://hpcdebug.com/changelog/
+64. XF Internal Linker V2 - The Vibe Coding journey begins! | Page 4, https://xenforo.com/community/threads/xf-internal-linker-v2-the-vibe-coding-journey-begins.236589/page-4
+65. Attributes in Clang - LLVM.org, https://clang.llvm.org/docs/AttributeReference.html
+66. CKB User Guide | CKB · Code Knowledge Backend - CKB, https://codeknowledge.dev/docs/User-Guide
+67. pi-cpp-lsp · Packages · Pi, https://pi.dev/packages/pi-cpp-lsp?name=computer+use
+68. cmake-build-model by pkp124 - Glama, https://glama.ai/mcp/servers/pkp124/cmake-build-model-mcp
+69. D131385 [clangd] Support for standard type hierarchy, https://reviews.llvm.org/D131385
+70. clang::clangd Namespace Reference, https://clang.llvm.org/extra/doxygen/namespaceclang_1_1clangd.html
+71. Features - agent-lsp, https://www.agent-lsp.com/architecture/FEATURES/
+72. Deep analysis for TypeScript/JavaScript via scip-typescript ... - GitHub, https://github.com/FalkorDB/Auryn/issues/800
+73. codeintel/docs/research.md at main · ale-hop-ai/codeintel · GitHub, https://github.com/ale-hop-ai/codeintel/blob/main/docs/research.md
+74. Beyond Louvain: Why You Should Use the Leiden Algorithm for, https://levelup.gitconnected.com/beyond-louvain-why-you-should-use-the-leiden-algorithm-for-community-detection-4f0702e493fe
+75. From Karpathy's LLM Wiki to Graphify: AI Memory Layers are Here, https://www.analyticsvidhya.com/blog/2026/04/graphify-guide/
+76. Addressing Internally-Disconnected Communities in Leiden and, https://arxiv.org/html/2402.11454v2
+77. Leiden-Based Parallel Community Detection - KIT - ITI Algorithmik, https://i11www.iti.kit.edu/_media/teaching/theses/ba-nguyen-21.pdf
+78. SQLite FTS5 Tokenizers: `unicode61` and `ascii`, https://audrey.feldroy.com/articles/2025-01-13-SQLite-FTS5-Tokenizers-unicode61-and-ascii
+79. Ray0907/fts5-cjk: SQLite FTS5 bigram tokenizer for ... - GitHub, https://github.com/Ray0907/fts5-cjk
+80. MCP's Transport Trust Gap: Security Implications and Guidance, https://labs.cloudsecurityalliance.org/research/csa-research-note-mcp-transport-trust-gap-20261109-csa-style/
+81. CVE-2025-66416 - CVE Record, https://www.cve.org/CVERecord?id=CVE-2025-66416
+82. How to Secure MCP Servers Against DNS Rebinding Attacks - Straiker, https://www.straiker.ai/blog/agentic-danger-dns-rebinding-exposing-your-internal-mcp-servers
+83. Tool Annotations as Risk Vocabulary: What Hints Can and Can't Do, https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/
+84. MCP Tool Annotations: Every Hint and Its Default Value - Marc Nuri, https://blog.marcnuri.com/mcp-tool-annotations-introduction
+85. Building MCP Servers with FastMCP: 7 Mistakes Worth Avoiding, https://medium.com/@virtualik/building-mcp-servers-with-fastmcp-7-mistakes-worth-avoiding-07f81f693250
+86. MCP Tool Annotations Explained: What the Four Hints Actually Mean, https://aident.ai/blog/mcp-tool-annotations-explained
+87. MCP Tool Annotations: readOnly, destructive Hints - eSEOspace, https://eseospace.com/blog/mcp-tool-annotations/
+88. MCP Tools: Definition, Examples, tools/list and tools/call, https://modelcontextprotocol.info/docs/concepts/tools/
+89. QWidget Class | Qt Widgets | Qt Documentation (Pro) - Felgo, https://felgo.com/doc/qt/qwidget/
+90. Packaged installer file sizes for PyQt apps - Python GUIs, https://www.pythonguis.com/faq/packaged-installer-file-sizes/
+91. Docking System: Why Developers Are Ditching Qt Layouts - Prompts, https://prompts.brightcoding.dev/blog/qt-advanced-docking-system-why-developers-are-ditching-standard-qt-layouts
+92. Track Lab - KDAB, https://www.kdab.com/why-kdab/proven-excellence/track-lab-how-docking-panels-made-physics-data-analysis-software-more-adaptable/
+93. GitHub - githubuser0xFFFF/Qt-Advanced-Docking-System, https://github.com/githubuser0xFFFF/Qt-Advanced-Docking-System
+94. 0017432: Getting Qt-Advanced-Docking-System to work correctly, https://bugs.scribus.net/view.php?id=17432
+95. High DPI - Qt for Python, https://doc.qt.io/qtforpython-6/overviews/qtdoc-highdpi.html
+96. How to optimize QGraphicsView's performance? - Stack Overflow, https://stackoverflow.com/questions/43826317/how-to-optimize-qgraphicsviews-performance
+97. QGraphicsProxyWidget Class | Qt Widgets | Qt 6.12.1, https://doc.qt.io/qt-6/qgraphicsproxywidget.html
+98. QGraphicsScene Class | Qt Widgets | Qt 6.12.1, https://doc.qt.io/qt-6/qgraphicsscene.html
+99. QGraphicsScene Class - Developpez.com, https://qt.developpez.com/doc/6.0/qgraphicsscene/
+100. Bzero/Qt-TreeSitterHighlighter: A tree-sitter based syntax highlighter, https://github.com/Bzero/Qt-TreeSitterHighlighter
+101. Как использовать нейросети эффективно (персональная ... - Habr, https://habr.com/ru/articles/897804/
+102. Graph Layout Support for Model-Driven Engineering - CORE, https://core.ac.uk/download/pdf/250310611.pdf
+103. day/DESIGN.md at main · daybrite/day - GitHub, https://github.com/daybrite/day/blob/main/DESIGN.md

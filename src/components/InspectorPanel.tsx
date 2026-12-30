@@ -9,6 +9,9 @@ import {
   FileText,
   GitCommitHorizontal,
   Link2,
+  ShieldAlert,
+  ShieldCheck,
+  ShieldOff,
   X,
 } from 'lucide-react';
 import {
@@ -17,8 +20,15 @@ import {
   getNotesForSymbol,
   parseCodeLinks,
 } from '../core/graphEngine';
+import {
+  DOCUMENT_ROLE_META,
+  resolveNoteRole,
+  type HazardScarInfo,
+  type RedlineViolation,
+  type VerificationShieldInfo,
+} from '../core/knowledgeEngine';
 import { resolveDocScope } from '../core/releaseChecklist';
-import type { Note, WorkspaceState } from '../core/models';
+import type { DocumentRole, Note, WorkspaceState } from '../core/models';
 import { downloadTextFile } from '../core/storage';
 
 interface InspectorPanelProps {
@@ -26,6 +36,9 @@ interface InspectorPanelProps {
   selectedSymbolId: string | null;
   activeNoteId: string | null;
   activeInspectorTab: 'code' | 'note';
+  redlineViolations: RedlineViolation[];
+  verificationShields: Record<string, VerificationShieldInfo>;
+  hazardScars: Record<string, HazardScarInfo>;
   onChangeInspectorTab: (tab: 'code' | 'note') => void;
   onSelectSymbolByQname: (qname: string) => void;
   onSelectSymbolId: (symbolId: string) => void;
@@ -33,6 +46,7 @@ interface InspectorPanelProps {
   onHighlightDocScope: (noteId: string) => void;
   onSyncDriftAnchor: (anchorId: string) => void;
   onUpdateNoteContent: (noteId: string, title: string, content: string) => void;
+  onOverrideNoteRole: (noteId: string, role: DocumentRole | 'auto') => void;
   onClose: () => void;
 }
 
@@ -41,6 +55,9 @@ export function InspectorPanel({
   selectedSymbolId,
   activeNoteId,
   activeInspectorTab,
+  redlineViolations,
+  verificationShields,
+  hazardScars,
   onChangeInspectorTab,
   onSelectSymbolByQname,
   onSelectSymbolId,
@@ -48,6 +65,7 @@ export function InspectorPanel({
   onHighlightDocScope,
   onSyncDriftAnchor,
   onUpdateNoteContent,
+  onOverrideNoteRole,
   onClose,
 }: InspectorPanelProps) {
   const [previewMarkdown, setPreviewMarkdown] = useState(true);
@@ -73,6 +91,24 @@ export function InspectorPanel({
     projectNotes.find((n) => n.id === activeNoteId) ||
     symbolNotes[0] ||
     projectNotes[0];
+
+  const symbolShield = symbol ? verificationShields[symbol.id] : undefined;
+  const symbolHazard = symbol ? hazardScars[symbol.id] : undefined;
+  const symbolRedlines = symbol
+    ? redlineViolations.filter(
+        (v) => v.srcSymbolId === symbol.id || v.dstSymbolId === symbol.id
+      )
+    : [];
+  const resolvedCurrentNoteRole = currentNote
+    ? resolveNoteRole(
+        currentNote,
+        state.docRolePreset ?? 'personal_doc',
+        state.docRoleOverrides
+      )
+    : null;
+  const manualOverrideForNote = currentNote
+    ? state.docRoleOverrides?.[currentNote.id]
+    : undefined;
 
   const codeLinksInNote = currentNote ? parseCodeLinks(currentNote.content) : [];
 
@@ -228,6 +264,112 @@ export function InspectorPanel({
             <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-400">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>语义锚点与当前代码 body_hash 保持一致</span>
+            </div>
+          )}
+
+          {/* Live Knowledge Cards: Verification Shield, Architecture Redlines, Hazard Scars */}
+          {(symbolShield || symbolRedlines.length > 0 || symbolHazard) && (
+            <div className="space-y-2.5" data-testid="inspector-live-knowledge">
+              {symbolShield && (
+                <div
+                  className={`p-3 rounded-xl border text-xs space-y-1.5 ${
+                    symbolShield.status === 'verified'
+                      ? 'border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/20'
+                      : 'border-amber-300 dark:border-amber-800 bg-amber-50/60 dark:bg-amber-950/25'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`font-semibold inline-flex items-center gap-1.5 ${
+                        symbolShield.status === 'verified'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {symbolShield.status === 'verified' ? (
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      {symbolShield.status === 'verified' ? '验证绿盾有效' : '验证绿盾已被击穿'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectNote(symbolShield.noteIds[0]);
+                        onHighlightDocScope(symbolShield.noteIds[0]);
+                        onChangeInspectorTab('note');
+                      }}
+                      className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
+                    >
+                      查看验证记录
+                    </button>
+                  </div>
+                  <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                    {symbolShield.status === 'verified'
+                      ? `已由「${symbolShield.noteTitles.join('、')}」实测验证且锚定哈希一致。`
+                      : symbolShield.breachReason || '关联代码发生实质变更，原验证结论已失效。'}
+                  </p>
+                </div>
+              )}
+
+              {symbolRedlines.map((viol) => (
+                <div
+                  key={viol.id}
+                  className="p-3 rounded-xl border border-red-300 dark:border-red-900 bg-red-50/60 dark:bg-red-950/25 text-xs space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-red-700 dark:text-red-400 inline-flex items-center gap-1.5">
+                      <ShieldOff className="w-3.5 h-3.5 shrink-0" />
+                      架构红线越界 · {viol.ruleText}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectNote(viol.sourceNoteId);
+                        onHighlightDocScope(viol.sourceNoteId);
+                        onChangeInspectorTab('note');
+                      }}
+                      className="text-[11px] font-medium text-red-700 dark:text-red-300 hover:underline cursor-pointer whitespace-nowrap"
+                    >
+                      查看 {viol.sourceNotePath}
+                    </button>
+                  </div>
+                  <p className="text-red-900/90 dark:text-red-200/90 leading-relaxed">
+                    {viol.rationale}
+                  </p>
+                </div>
+              ))}
+
+              {symbolHazard && (
+                <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-900/80 bg-amber-50/40 dark:bg-amber-950/20 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-amber-800 dark:text-amber-300 inline-flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      历史踩坑雷区 ({symbolHazard.count})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectNote(symbolHazard.notes[0].noteId);
+                        onHighlightDocScope(symbolHazard.notes[0].noteId);
+                        onChangeInspectorTab('note');
+                      }}
+                      className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
+                    >
+                      打开雷区卡
+                    </button>
+                  </div>
+                  {symbolHazard.notes.map((hn) => (
+                    <p
+                      key={hn.noteId}
+                      className="text-slate-700 dark:text-slate-300 leading-relaxed"
+                    >
+                      · {hn.summary}
+                    </p>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -422,6 +564,49 @@ export function InspectorPanel({
                   </button>
                 </div>
               </div>
+
+              {/* Zero-invasive Abstract Document Role Selector */}
+              {resolvedCurrentNoteRole && (
+                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
+                  <div className="min-w-0">
+                    <label
+                      htmlFor="note-role-override"
+                      className="font-medium text-slate-700 dark:text-slate-200"
+                    >
+                      文档角色
+                    </label>
+                    <span className="ml-1.5 text-[11px] text-slate-400">
+                      {resolvedCurrentNoteRole.source === 'manual'
+                        ? '本地手动指定'
+                        : resolvedCurrentNoteRole.source === 'frontmatter'
+                        ? 'Frontmatter/标签'
+                        : resolvedCurrentNoteRole.source === 'preset'
+                        ? '项目预设匹配'
+                        : '默认'}
+                    </span>
+                  </div>
+                  <select
+                    id="note-role-override"
+                    value={manualOverrideForNote || 'auto'}
+                    onChange={(e) =>
+                      onOverrideNoteRole(
+                        currentNote.id,
+                        e.target.value as DocumentRole | 'auto'
+                      )
+                    }
+                    className="px-2 py-1 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-800 dark:text-slate-100 cursor-pointer"
+                  >
+                    <option value="auto">
+                      自动（{DOCUMENT_ROLE_META[resolvedCurrentNoteRole.role].label}）
+                    </option>
+                    {(Object.keys(DOCUMENT_ROLE_META) as DocumentRole[]).map((roleKey) => (
+                      <option key={roleKey} value={roleKey}>
+                        指定为：{DOCUMENT_ROLE_META[roleKey].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {/* Markdown Preview / Editor */}
               {previewMarkdown ? (

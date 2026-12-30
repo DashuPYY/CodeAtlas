@@ -1,4 +1,5 @@
 #include "storage/GraphDao.h"
+#include "storage/CjkTokenizer.h"
 
 #include <SQLiteCpp/Transaction.h>
 #include <cctype>
@@ -15,33 +16,6 @@ int64_t nowEpochSeconds() {
     return std::chrono::duration_cast<std::chrono::seconds>(
                std::chrono::system_clock::now().time_since_epoch())
         .count();
-}
-
-/**
- * Escapes arbitrary user input (e.g. "codelabe::GitTracker", "foo-bar") into
- * safe FTS5 prefix phrase tokens so reserved syntax characters never throw.
- */
-std::string buildSafeFtsQuery(const std::string& raw) {
-    std::istringstream iss(raw);
-    std::string token;
-    std::ostringstream out;
-    bool first = true;
-    while (iss >> token) {
-        std::string escaped;
-        escaped.reserve(token.size() + 4);
-        for (char c : token) {
-            if (c == '"') {
-                escaped += "\"\"";
-            } else if (c != '\0') {
-                escaped.push_back(c);
-            }
-        }
-        if (escaped.empty()) continue;
-        if (!first) out << ' ';
-        out << '"' << escaped << "\"*";
-        first = false;
-    }
-    return out.str();
 }
 } // namespace
 
@@ -246,7 +220,7 @@ int64_t GraphDao::upsertFileGraph(
         insFts.bind(1, symId);
         insFts.bind(2, projectId);
         insFts.bind(3, sym.shortName);
-        insFts.bind(4, sym.qualifiedName + " " + sym.signature);
+        insFts.bind(4, expandCjkBigramForFts(sym.shortName + " " + sym.qualifiedName + " " + sym.signature));
         insFts.exec();
     }
 
@@ -717,11 +691,11 @@ int64_t GraphDao::upsertNote(const core::Note& note, const std::string& markdown
     insFts.bind(1, noteId);
     insFts.bind(2, note.projectId.value_or(0));
     insFts.bind(3, note.title);
-    std::string ftsBody = note.mdRelPath + " " + note.tagsJson;
+    std::string ftsBody = note.title + " " + note.mdRelPath + " " + note.tagsJson;
     if (!markdownBody.empty()) {
         ftsBody += "\n" + markdownBody;
     }
-    insFts.bind(4, ftsBody);
+    insFts.bind(4, expandCjkBigramForFts(ftsBody));
     insFts.exec();
 
     return noteId;
@@ -995,7 +969,7 @@ void GraphDao::archiveInboxItem(int64_t inboxId, bool archived) {
 std::vector<core::SearchHit> GraphDao::searchFts(const std::string& query, int limit) {
     std::lock_guard<std::mutex> lock(db_.mutex());
     std::vector<core::SearchHit> hits;
-    const std::string safeQuery = buildSafeFtsQuery(query);
+    const std::string safeQuery = buildDualTrackFtsQuery(query);
     if (safeQuery.empty()) return hits;
 
     try {
