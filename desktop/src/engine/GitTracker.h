@@ -24,6 +24,34 @@ struct TemporalCouplingPair {
     double couplingWeight{0.0};
 };
 
+struct FileDiffReport {
+    std::string relPath;
+    std::string status; // added | modified | deleted | renamed | untracked
+    int additions{0};
+    int deletions{0};
+    std::string unifiedPatch;
+};
+
+struct DocDiffReport {
+    bool isGitRepo{false};
+    std::string baseLabel;
+    std::string headOid;
+    std::vector<std::string> recentCommits;
+    std::vector<FileDiffReport> fileDiffs;
+    std::string summary;
+};
+
+struct ActivityCommit {
+    std::string shortOid;
+    std::string dateStr; // YYYY-MM-DD
+    int64_t timestamp{0};
+    std::string author;
+    std::string summary;
+    std::vector<std::string> changedFiles;
+    int additions{0};
+    int deletions{0};
+};
+
 class GitTracker {
 public:
     GitTracker();
@@ -50,6 +78,23 @@ public:
         const std::string& repoRootPath,
         int daysWindow = 90,
         double minWeight = 0.5
+    ) const;
+
+    DocDiffReport computeDiffForFiles(
+        const std::string& repoRootPath,
+        const std::vector<std::string>& relPaths,
+        const std::string& sinceCommitOid = {},
+        int maxRecentCommits = 5
+    ) const;
+
+    std::vector<ActivityCommit> listRecentActivityCommits(
+        const std::string& repoRootPath,
+        int daysWindow = 30,
+        int maxCommits = 60
+    ) const;
+
+    std::vector<std::string> listWorkingTreeChangedFiles(
+        const std::string& repoRootPath
     ) const;
 };
 

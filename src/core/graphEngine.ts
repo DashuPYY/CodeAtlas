@@ -8,6 +8,11 @@ import type {
   SymbolItem,
   WorkspaceState,
 } from './models';
+import {
+  evaluateReleaseChecklist,
+  renderChecklistMarkdown,
+  resolveDocScope,
+} from './releaseChecklist';
 
 /**
  * Strip C/C++/TS comments and normalize whitespace so formatting or line shifts
@@ -224,7 +229,12 @@ export type McpToolName =
   | 'explore_architecture'
   | 'get_symbol_impact'
   | 'query_personal_notes'
-  | 'upsert_review_card';
+  | 'list_notes'
+  | 'read_note'
+  | 'get_doc_context'
+  | 'run_release_checklist'
+  | 'upsert_review_card'
+  | 'write_note';
 
 export interface McpToolExecutionResult {
   ok: boolean;
@@ -233,6 +243,7 @@ export interface McpToolExecutionResult {
   payload?: unknown;
   mutatedNode?: CanvasNode;
   mutatedLink?: CanvasLink;
+  mutatedNote?: Note;
 }
 
 /**
@@ -418,6 +429,131 @@ export function executeMcpTool(
       },
       mutatedNode,
       mutatedLink,
+    };
+  }
+
+  if (toolName === 'list_notes') {
+    const projectNotes = state.notes.filter((n) => n.projectId === projectId);
+    return {
+      ok: true,
+      code: 200,
+      message: `已列出 ${projectNotes.length} 篇本地知识库文档。`,
+      payload: projectNotes.map((n) => ({
+        mdRelPath: n.mdRelPath,
+        title: n.title,
+        updatedAt: n.updatedAt,
+      })),
+    };
+  }
+
+  if (toolName === 'read_note') {
+    const pathQuery = (args.mdRelPath || '').trim();
+    const note =
+      state.notes.find((n) => n.projectId === projectId && n.mdRelPath === pathQuery) ||
+      state.notes.find((n) => n.projectId === projectId);
+    if (!note) {
+      return { ok: false, code: 404, message: `未找到文档：${pathQuery}` };
+    }
+    return {
+      ok: true,
+      code: 200,
+      message: `已读取 ${note.mdRelPath}。`,
+      payload: {
+        mdRelPath: note.mdRelPath,
+        title: note.title,
+        content: note.content,
+      },
+    };
+  }
+
+  if (toolName === 'get_doc_context') {
+    const pathQuery = (args.mdRelPath || '').trim();
+    const note =
+      state.notes.find((n) => n.projectId === projectId && n.mdRelPath === pathQuery) ||
+      state.notes.find((n) => n.projectId === projectId);
+    if (!note) {
+      return { ok: false, code: 404, message: `未找到文档：${pathQuery}` };
+    }
+    const scope = resolveDocScope(note, state);
+    const diffs = state.fileDiffs.filter(
+      (d) => d.projectId === projectId && scope.filePaths.includes(d.relPath)
+    );
+    return {
+      ok: true,
+      code: 200,
+      message: `已汇总 ${note.mdRelPath} 的代码范围与关联 Git Diff。`,
+      payload: {
+        mdRelPath: note.mdRelPath,
+        boundFiles: scope.filePaths,
+        boundNodeCount: scope.nodeIds.length,
+        diffSummary: diffs.map((d) => ({
+          relPath: d.relPath,
+          status: d.status,
+          additions: d.additions,
+          deletions: d.deletions,
+        })),
+      },
+    };
+  }
+
+  if (toolName === 'run_release_checklist') {
+    const report = evaluateReleaseChecklist(state, projectId);
+    return {
+      ok: true,
+      code: 200,
+      message: `发布巡检完成：健康度 ${report.healthScore}/100（阻断 ${report.errorCount} · 警告 ${report.warningCount}）。`,
+      payload: {
+        projectName: report.projectName,
+        healthScore: report.healthScore,
+        errorCount: report.errorCount,
+        warningCount: report.warningCount,
+        passCount: report.passCount,
+        findings: report.findings.map((f) => ({
+          severity: f.severity,
+          category: f.category,
+          title: f.title,
+        })),
+        markdownPreview: renderChecklistMarkdown(report),
+      },
+    };
+  }
+
+  if (toolName === 'write_note') {
+    if (permission !== 'readwrite') {
+      return {
+        ok: false,
+        code: 403,
+        message: '权限不足：当前为“只读”模式，写入知识库 write_note 已被拦截。',
+      };
+    }
+    const relPath = (args.mdRelPath || '').trim();
+    const content = (args.content || '').trim();
+    if (!relPath || relPath.includes('..') || !relPath.toLowerCase().endsWith('.md')) {
+      return {
+        ok: false,
+        code: 400,
+        message: '路径非法：仅允许在知识库目录内写入 .md 文档。',
+      };
+    }
+    const existing = state.notes.find(
+      (n) => n.projectId === projectId && n.mdRelPath === relPath
+    );
+    const titleMatch = content.match(/^#\s+(.+)$/m);
+    const mutatedNote: Note = {
+      id: existing?.id || `note-mcp-${Date.now()}`,
+      projectId,
+      mdRelPath: relPath,
+      title: titleMatch ? titleMatch[1].trim() : relPath.split('/').pop() || relPath,
+      tags: existing?.tags || ['MCP'],
+      content: content || `# ${relPath}\n\n由本机 MCP 写入。`,
+      updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+    };
+    return {
+      ok: true,
+      code: 200,
+      message: `已写入知识库文档 ${relPath} 并同步锚点（支持撤销）。`,
+      payload: { mdRelPath: relPath, updated: Boolean(existing) },
+      mutatedNote,
     };
   }
 

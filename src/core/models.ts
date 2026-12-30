@@ -1,5 +1,5 @@
 export type WorkspaceTab = 'mindmap' | 'pm' | 'inbox' | 'spec';
-export type PmViewMode = 'cards' | 'list' | 'kanban' | 'gantt';
+export type PmViewMode = 'cards' | 'list' | 'kanban' | 'gantt' | 'timeline';
 export type SemanticZoomLevel = 'architecture' | 'module' | 'symbol';
 export type McpPermission = 'off' | 'readonly' | 'readwrite';
 
@@ -159,6 +159,27 @@ export interface InboxItem {
   createdAt: string;
 }
 
+export interface GitActivityCommit {
+  id: string;
+  projectId: string;
+  shortOid: string;
+  dateStr: string; // YYYY-MM-DD
+  author: string;
+  summary: string;
+  changedFiles: string[];
+  additions: number;
+  deletions: number;
+}
+
+export interface FileDiffEntry {
+  projectId: string;
+  relPath: string;
+  status: 'modified' | 'added' | 'deleted';
+  additions: number;
+  deletions: number;
+  unifiedPatch: string;
+}
+
 export interface UndoEntry {
   id: string;
   label: string;
@@ -187,6 +208,9 @@ export interface WorkspaceState {
   tasks: TaskItem[];
   taskDependencies: TaskDependency[];
   inboxItems: InboxItem[];
+  gitCommits: GitActivityCommit[];
+  fileDiffs: FileDiffEntry[];
+  workingTreeFiles: Record<string, string[]>;
   mcpPermission: McpPermission;
   undoStack: UndoEntry[];
 }

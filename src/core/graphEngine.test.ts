@@ -277,6 +277,9 @@ test('executeMcpTool enforces off / readonly / readwrite permission matrix', () 
     tasks: [],
     taskDependencies: [],
     inboxItems: [],
+    gitCommits: [],
+    fileDiffs: [],
+    workingTreeFiles: {},
     mcpPermission: 'readonly',
     undoStack: [],
   };

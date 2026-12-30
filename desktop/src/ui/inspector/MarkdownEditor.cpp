@@ -64,11 +64,7 @@ MarkdownEditor::MarkdownEditor(QWidget* parent) : QWidget(parent) {
     layout->addWidget(preview_, 1);
 
     connect(toggleModeBtn_, &QPushButton::clicked, this, [this]() {
-        previewMode_ = !previewMode_;
-        editor_->setVisible(!previewMode_);
-        preview_->setVisible(previewMode_);
-        toggleModeBtn_->setText(previewMode_ ? "编辑源码" : "渲染预览");
-        if (previewMode_) refreshPreview();
+        setEditMode(previewMode_);
     });
 
     connect(saveBtn_, &QPushButton::clicked, this, [this]() {
@@ -92,6 +88,18 @@ void MarkdownEditor::loadNote(const QString& mdRelPath, const QString& markdownT
     pathLabel_->setText(mdRelPath);
     editor_->setPlainText(markdownText);
     refreshPreview();
+}
+
+void MarkdownEditor::setEditMode(bool editing) {
+    previewMode_ = !editing;
+    editor_->setVisible(editing);
+    preview_->setVisible(!editing);
+    toggleModeBtn_->setText(previewMode_ ? QStringLiteral("编辑源码") : QStringLiteral("渲染预览"));
+    if (previewMode_) {
+        refreshPreview();
+    } else {
+        editor_->setFocus();
+    }
 }
 
 QString MarkdownEditor::currentMarkdown() const {

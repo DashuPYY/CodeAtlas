@@ -1,10 +1,13 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   Code2,
+  Crosshair,
   Download,
+  FileDiff,
   FileText,
+  GitCommitHorizontal,
   Link2,
   X,
 } from 'lucide-react';
@@ -14,6 +17,7 @@ import {
   getNotesForSymbol,
   parseCodeLinks,
 } from '../core/graphEngine';
+import { resolveDocScope } from '../core/releaseChecklist';
 import type { Note, WorkspaceState } from '../core/models';
 import { downloadTextFile } from '../core/storage';
 
@@ -26,6 +30,7 @@ interface InspectorPanelProps {
   onSelectSymbolByQname: (qname: string) => void;
   onSelectSymbolId: (symbolId: string) => void;
   onSelectNote: (noteId: string) => void;
+  onHighlightDocScope: (noteId: string) => void;
   onSyncDriftAnchor: (anchorId: string) => void;
   onUpdateNoteContent: (noteId: string, title: string, content: string) => void;
   onClose: () => void;
@@ -40,6 +45,7 @@ export function InspectorPanel({
   onSelectSymbolByQname,
   onSelectSymbolId,
   onSelectNote,
+  onHighlightDocScope,
   onSyncDriftAnchor,
   onUpdateNoteContent,
   onClose,
@@ -70,6 +76,32 @@ export function InspectorPanel({
 
   const codeLinksInNote = currentNote ? parseCodeLinks(currentNote.content) : [];
 
+  const docScope = useMemo(
+    () => resolveDocScope(currentNote, state),
+    [currentNote, state]
+  );
+
+  const matchedDiffs = useMemo(() => {
+    if (!currentNote || docScope.filePaths.length === 0) return [];
+    return state.fileDiffs.filter(
+      (d) =>
+        d.projectId === state.activeProjectId &&
+        docScope.filePaths.includes(d.relPath)
+    );
+  }, [currentNote, docScope.filePaths, state.activeProjectId, state.fileDiffs]);
+
+  const matchedCommits = useMemo(() => {
+    if (!currentNote || docScope.filePaths.length === 0) return [];
+    const scopeSet = new Set(docScope.filePaths);
+    return state.gitCommits
+      .filter(
+        (c) =>
+          c.projectId === state.activeProjectId &&
+          c.changedFiles.some((f) => scopeSet.has(f))
+      )
+      .slice(0, 4);
+  }, [currentNote, docScope.filePaths, state.activeProjectId, state.gitCommits]);
+
   const handleInsertAnchor = () => {
     if (!currentNote || !symbol) return;
     const anchorSnippet = `\n- 关联符号：[${symbol.shortName}](code://${symbol.qualifiedName})`;
@@ -82,8 +114,8 @@ export function InspectorPanel({
 
   return (
     <aside
-      aria-label="代码与笔记检查器"
-      className="w-full lg:w-[400px] xl:w-[430px] shrink-0 bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 flex flex-col h-full overflow-hidden"
+      aria-label="代码与知识库检查器"
+      className="w-full lg:w-[368px] xl:w-[388px] shrink-0 bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 flex flex-col h-full overflow-hidden"
     >
       {/* Inspector Header & Tabs */}
       <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
@@ -118,7 +150,7 @@ export function InspectorPanel({
             }`}
           >
             <FileText className="w-3.5 h-3.5" />
-            Markdown 笔记
+            知识库与 Diff
           </button>
         </div>
 
@@ -175,7 +207,7 @@ export function InspectorPanel({
                 <button
                   type="button"
                   onClick={() => onSyncDriftAnchor(driftedAnchor.id)}
-                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors cursor-pointer"
+                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors cursor-pointer whitespace-nowrap"
                 >
                   同步文档锚点
                 </button>
@@ -183,11 +215,12 @@ export function InspectorPanel({
                   type="button"
                   onClick={() => {
                     onSelectNote(driftedAnchor.noteId);
+                    onHighlightDocScope(driftedAnchor.noteId);
                     onChangeInspectorTab('note');
                   }}
-                  className="px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100/60 dark:hover:bg-amber-900/40 transition-colors cursor-pointer"
+                  className="px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100/60 dark:hover:bg-amber-900/40 transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  核对关联笔记
+                  核对关联文档
                 </button>
               </div>
             </div>
@@ -322,25 +355,40 @@ export function InspectorPanel({
           )}
         </div>
       ) : activeInspectorTab === 'note' ? (
-        /* Tab 2: Pure Local Markdown Vault Editor + code:// Links */
+        /* Tab 2: Markdown Vault + Bound Code Git Diff Split */
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          {/* Note selector */}
+          {/* Note selector + Doc-Scope Trigger */}
           <div className="space-y-2">
-            <label
-              htmlFor="note-selector"
-              className="text-xs font-medium text-slate-500 dark:text-slate-400"
-            >
-              本地 Markdown 笔记 (.md Vault)
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="note-selector"
+                className="text-xs font-medium text-slate-500 dark:text-slate-400"
+              >
+                本地知识库文档 (.md Vault)
+              </label>
+              {currentNote && (
+                <button
+                  type="button"
+                  onClick={() => onHighlightDocScope(currentNote.id)}
+                  className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                >
+                  <Crosshair className="w-3 h-3" />
+                  画布圈定范围
+                </button>
+              )}
+            </div>
             <select
               id="note-selector"
               value={currentNote?.id || ''}
-              onChange={(e) => onSelectNote(e.target.value)}
+              onChange={(e) => {
+                onSelectNote(e.target.value);
+                onHighlightDocScope(e.target.value);
+              }}
               className="w-full px-3 py-2 text-xs font-medium bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 cursor-pointer"
             >
               {projectNotes.map((n) => (
                 <option key={n.id} value={n.id}>
-                  {n.title}
+                  {n.mdRelPath} — {n.title}
                 </option>
               ))}
             </select>
@@ -354,7 +402,7 @@ export function InspectorPanel({
                   <button
                     type="button"
                     onClick={() => setPreviewMarkdown((v) => !v)}
-                    className="text-blue-600 dark:text-blue-400 font-medium hover:underline cursor-pointer"
+                    className="text-blue-600 dark:text-blue-400 font-medium hover:underline cursor-pointer whitespace-nowrap"
                   >
                     {previewMarkdown ? '编辑源码' : '渲染预览'}
                   </button>
@@ -375,38 +423,92 @@ export function InspectorPanel({
                 </div>
               </div>
 
+              {/* Markdown Preview / Editor */}
               {previewMarkdown ? (
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 p-4 space-y-3 text-sm leading-relaxed text-slate-800 dark:text-slate-200">
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 p-3.5 space-y-2 text-sm leading-relaxed text-slate-800 dark:text-slate-200 max-h-[290px] overflow-y-auto">
                   {currentNote.content.split('\n').map((line, i) => {
                     if (line.startsWith('# ')) {
                       return (
                         <h3
                           key={i}
-                          className="text-base font-bold text-slate-900 dark:text-slate-100"
+                          className="text-sm font-bold text-slate-900 dark:text-slate-100 pt-0.5"
                         >
                           {line.slice(2)}
                         </h3>
                       );
                     }
-                    if (!line.trim()) return <div key={i} className="h-1" />;
+                    if (line.startsWith('## ')) {
+                      return (
+                        <h4
+                          key={i}
+                          className="text-xs font-semibold text-slate-900 dark:text-slate-100 pt-1"
+                        >
+                          {line.slice(3)}
+                        </h4>
+                      );
+                    }
+                    if (line.trim() === '---') {
+                      return (
+                        <div
+                          key={i}
+                          className="border-t border-slate-200 dark:border-slate-800 my-1"
+                        />
+                      );
+                    }
+                    if (
+                      line.startsWith('bind_files:') ||
+                      line.startsWith('bind_symbols:') ||
+                      line.startsWith('  - ')
+                    ) {
+                      return (
+                        <div
+                          key={i}
+                          className="text-[11px] font-mono text-slate-500 dark:text-slate-400"
+                        >
+                          {line}
+                        </div>
+                      );
+                    }
+                    if (!line.trim()) return <div key={i} className="h-0.5" />;
 
-                    // Render inline [Label](code://qualifiedName) as clickable symbol jumpers
-                    const parts = line.split(/(\[[^\]]+\]\(code:\/\/[^)]+\))/g);
+                    const parts = line.split(/(\[[^\]]+\]\(code:\/\/[^)]+\)|\*\*[^*]+\*\*|`[^`]+`)/g);
                     return (
                       <p key={i} className="text-xs leading-relaxed">
                         {parts.map((part, pIdx) => {
-                          const match = part.match(/^\[([^\]]+)\]\(code:\/\/([^)]+)\)$/);
-                          if (match) {
+                          const linkMatch = part.match(/^\[([^\]]+)\]\(code:\/\/([^)]+)\)$/);
+                          if (linkMatch) {
                             return (
                               <button
                                 key={pIdx}
                                 type="button"
-                                onClick={() => onSelectSymbolByQname(match[2])}
+                                onClick={() => onSelectSymbolByQname(linkMatch[2])}
                                 className="inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 font-mono text-[11px] hover:underline cursor-pointer"
                               >
                                 <Link2 className="w-3 h-3" />
-                                {match[1]}
+                                {linkMatch[1]}
                               </button>
+                            );
+                          }
+                          const boldMatch = part.match(/^\*\*([^*]+)\*\*$/);
+                          if (boldMatch) {
+                            return (
+                              <strong
+                                key={pIdx}
+                                className="font-semibold text-slate-900 dark:text-slate-100"
+                              >
+                                {boldMatch[1]}
+                              </strong>
+                            );
+                          }
+                          const codeMatch = part.match(/^`([^`]+)`$/);
+                          if (codeMatch) {
+                            return (
+                              <code
+                                key={pIdx}
+                                className="px-1 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 font-mono text-[11px] text-slate-800 dark:text-slate-200"
+                              >
+                                {codeMatch[1]}
+                              </code>
                             );
                           }
                           return <span key={pIdx}>{part}</span>;
@@ -427,11 +529,11 @@ export function InspectorPanel({
                         currentNote.content
                       )
                     }
-                    aria-label="笔记标题"
+                    aria-label="文档标题"
                     className="w-full px-3 py-2 text-sm font-semibold bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
                   />
                   <textarea
-                    rows={12}
+                    rows={10}
                     value={currentNote.content}
                     onChange={(e) =>
                       onUpdateNoteContent(
@@ -446,40 +548,127 @@ export function InspectorPanel({
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-2 pt-1">
+              {/* Quick Anchor Insertion + Scope Metrics */}
+              <div className="flex items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={handleInsertAnchor}
-                  className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
                 >
-                  插入当前符号 code:// 锚点
+                  插入当前符号锚点
                 </button>
-                <span className="text-[11px] text-slate-400 font-mono tabular-nums">
-                  {codeLinksInNote.length} 个代码锚点
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                  {docScope.filePaths.length} 文件 · {docScope.nodeIds.length} 节点 ·{' '}
+                  {codeLinksInNote.length} 锚点
                 </span>
               </div>
 
-              {codeLinksInNote.length > 0 && (
-                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
-                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                    已提取的 code:// 语义锚点
+              {/* Bound Files & Document-Linked Git Diff Panel */}
+              <section
+                data-testid="doc-diff-panel"
+                aria-label="文档关联代码 Git 变更"
+                className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    <FileDiff className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    <span>文档关联代码 Git 变更 (Unified Diff)</span>
                   </div>
-                  {codeLinksInNote.map((qname) => (
-                    <button
-                      key={qname}
-                      type="button"
-                      onClick={() => onSelectSymbolByQname(qname)}
-                      className="w-full text-left px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-blue-400 text-[11px] font-mono text-blue-700 dark:text-blue-300 truncate cursor-pointer"
-                    >
-                      code://{qname}
-                    </button>
-                  ))}
+                  <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                    {matchedDiffs.length} 个变更文件
+                  </span>
                 </div>
-              )}
+
+                {docScope.filePaths.length > 0 && (
+                  <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 space-y-0.5">
+                    {docScope.filePaths.map((fp) => (
+                      <div key={fp} className="truncate">
+                        · {fp}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {matchedDiffs.length === 0 ? (
+                  <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                    当前文档绑定的源码文件在工作区暂无未提交 Diff。
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {matchedDiffs.map((diff) => (
+                      <div
+                        key={diff.relPath}
+                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 overflow-hidden"
+                      >
+                        <div className="px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px] font-mono">
+                          <span className="text-slate-800 dark:text-slate-200 truncate">
+                            {diff.relPath}
+                          </span>
+                          <span className="shrink-0 tabular-nums space-x-1.5">
+                            <span className="text-emerald-600 dark:text-emerald-400">
+                              +{diff.additions}
+                            </span>
+                            <span className="text-red-600 dark:text-red-400">
+                              -{diff.deletions}
+                            </span>
+                          </span>
+                        </div>
+                        <pre className="p-2.5 text-[11px] leading-relaxed font-mono overflow-x-auto">
+                          {diff.unifiedPatch.split('\n').map((line, lIdx) => {
+                            let cls = 'text-slate-700 dark:text-slate-300';
+                            if (line.startsWith('+') && !line.startsWith('+++')) {
+                              cls =
+                                'bg-emerald-500/12 text-emerald-800 dark:text-emerald-300';
+                            } else if (line.startsWith('-') && !line.startsWith('---')) {
+                              cls = 'bg-red-500/12 text-red-800 dark:text-red-300';
+                            } else if (line.startsWith('@@')) {
+                              cls = 'bg-blue-500/10 text-blue-700 dark:text-blue-300';
+                            }
+                            return (
+                              <div key={lIdx} className={`px-1 rounded-xs whitespace-pre ${cls}`}>
+                                {line}
+                              </div>
+                            );
+                          })}
+                        </pre>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {matchedCommits.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      关联文件近期提交 ({matchedCommits.length})
+                    </div>
+                    <div className="space-y-1">
+                      {matchedCommits.map((c) => (
+                        <div
+                          key={c.id}
+                          className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs space-y-0.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400 inline-flex items-center gap-1">
+                              <GitCommitHorizontal className="w-3 h-3" />
+                              {c.shortOid}
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                              {c.dateStr}
+                            </span>
+                          </div>
+                          <div className="text-slate-800 dark:text-slate-200 leading-snug">
+                            {c.summary}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
             </>
           ) : (
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              当前仓库暂无笔记，请点击右上角“新建笔记”创建第一篇本地 Markdown 文档。
+              当前仓库暂无知识库文档，请点击左侧「新建」或右上角「新建笔记」创建。
             </p>
           )}
         </div>

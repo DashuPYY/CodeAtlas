@@ -225,9 +225,9 @@ export function createInitialWorkspaceState(): WorkspaceState {
         id: 'proj-codelabe',
         name: 'CodeLabe Core',
         repoRootPath: '~/workspace/CodeLabe',
-        vaultSubdir: 'vault/codelabe-core',
-        stage: 'Phase 2 · 语义增强',
-        progress: 68,
+        vaultSubdir: 'doc',
+        stage: 'Phase 3 · 巡检与时间线',
+        progress: 76,
         colorHex: '#2563EB',
         lastIndexedOid: '9f3c2a1',
         languageStack: 'C++20 / Qt 6 / SQLite FTS5',
@@ -237,7 +237,7 @@ export function createInitialWorkspaceState(): WorkspaceState {
         id: 'proj-edgevision',
         name: 'EdgeVision Runtime',
         repoRootPath: '~/workspace/EdgeVision',
-        vaultSubdir: 'vault/edgevision',
+        vaultSubdir: 'doc',
         stage: 'Phase 3 · 跨端契约桥接',
         progress: 82,
         colorHex: '#0F766E',
@@ -800,28 +800,40 @@ export function createInitialWorkspaceState(): WorkspaceState {
       {
         id: 'note-drift-design',
         projectId: 'proj-codelabe',
-        mdRelPath: 'vault/codelabe-core/doc-drift-strategy.md',
+        mdRelPath: '主题/Git语义锚点防过期机制.md',
         title: 'Git 语义锚点防过期机制复盘',
         tags: ['Git', 'AST', 'Doc-Drift'],
         updatedAt: '2026-12-29 13:50',
-        content: `# Git 语义锚点防过期机制
+        content: `---
+bind_files:
+  - src/engine/GitTracker.cpp
+  - src/engine/TreeSitterParser.cpp
+  - src/storage/VaultManager.cpp
+---
 
-当源码文件发生行号偏移或仅修改注释时，文档不应误报过期。核心策略由两处协同完成：
+# Git 语义锚点防过期机制
+
+当源码文件发生行号偏移或仅修改注释时，文档不应误报过期。核心策略由三处协同完成：
 
 1. 解析阶段在 [TreeSitterParser::parseFile](code://codelabe::engine::TreeSitterParser::parseFile) 剥离注释与空白字符，输出稳定的 \`body_hash\`。
 2. 增量校验阶段在 [GitTracker::checkDrift](code://codelabe::engine::GitTracker::checkDrift) 对比 \`note_anchors.anchored_body_hash\` 与最新符号哈希。
-3. 笔记中的 \`code://\` 伪协议由 [VaultManager::extractCodeAnchors](code://codelabe::storage::VaultManager::extractCodeAnchors) 统一提取建索引。
+3. 笔记中的 \`code://\` 伪协议与反引号引用由 [VaultManager::extractCodeAnchors](code://codelabe::storage::VaultManager::extractCodeAnchors) 统一提取建索引。
 
 > 注意：最新一次提交引入了 \`diffTreeToHead\` 增量过滤与文件重命名检测，请确认文档中的流程图同步更新。`,
       },
       {
         id: 'note-sqlite-wal',
         projectId: 'proj-codelabe',
-        mdRelPath: 'vault/codelabe-core/sqlite-wal-fts5.md',
+        mdRelPath: '主题/SQLite-WAL与FTS5调优.md',
         title: 'SQLite WAL 事务与 FTS5 索引调优',
         tags: ['SQLite', 'FTS5', '性能'],
         updatedAt: '2026-12-28 18:12',
-        content: `# SQLite WAL + FTS5 批量写入约束
+        content: `---
+bind_files:
+  - src/storage/GraphDao.cpp
+---
+
+# SQLite WAL + FTS5 批量写入约束
 
 在 [GraphDao::upsertFileGraph](code://codelabe::storage::GraphDao::upsertFileGraph) 中必须确保：
 
@@ -832,26 +844,110 @@ export function createInitialWorkspaceState(): WorkspaceState {
       {
         id: 'note-mcp-undo',
         projectId: 'proj-codelabe',
-        mdRelPath: 'vault/codelabe-core/mcp-permission-undo.md',
+        mdRelPath: '主题/本机MCP三档权限规范.md',
         title: '本机 MCP 三档权限与 QUndoStack 回退规范',
         tags: ['MCP', '安全', 'UndoStack'],
         updatedAt: '2026-12-28 22:20',
-        content: `# 本机 MCP Server 安全边界
+        content: `---
+bind_files:
+  - src/mcp/McpServer.cpp
+  - src/ui/canvas/MindMapView.cpp
+---
+
+# 本机 MCP Server 安全边界
 
 入口实现位于 [McpServer::handleJsonRpc](code://codelabe::mcp::McpServer::handleJsonRpc)：
 
 - 仅绑定 \`127.0.0.1\` 回环地址，杜绝局域网暴露。
-- 默认设为 **只读** 档位，仅开放 \`explore_architecture\`、\`get_symbol_impact\`、\`query_personal_notes\`。
-- 开启 **可读写** 后，写入画布的动作必须包装为 \`QUndoCommand\`，从而与 [MindMapView::updateSemanticZoom](code://codelabe::ui::MindMapView::updateSemanticZoom) 共享同一个撤销栈。`,
+- 默认设为 **只读** 档位，开放 \`explore_architecture\`、\`get_symbol_impact\`、\`list_notes\`、\`read_note\`、\`get_doc_context\` 与 \`run_release_checklist\`。
+- 开启 **可读写** 后，写入画布与笔记的动作必须经过安全路径校验并共享 [MindMapView::updateSemanticZoom](code://codelabe::ui::MindMapView::updateSemanticZoom) 所在的撤销栈。`,
+      },
+      {
+        id: 'note-roadmap',
+        projectId: 'proj-codelabe',
+        mdRelPath: '开发计划/迭代需求-时间线与发布巡检及画布折叠.md',
+        title: '迭代需求：时间线、发布巡检与画布折叠',
+        tags: ['开发计划', '里程碑'],
+        updatedAt: '2026-12-29 14:20',
+        content: `---
+bind_files:
+  - src/ui/canvas/MindMapView.cpp
+  - src/engine/GitTracker.cpp
+  - src/engine/ClusterEngine.cpp
+---
+
+# 迭代需求规划（已落地）
+
+1. **画布节点折叠 + Ctrl+F 画布内搜索定位**：按集群/文件折叠展开节点，外部边自动重连，命中自动展开。
+2. **项目动态时间线 + 周报导出**：按日期聚合 Git 提交、知识库更新与 Doc-Drift 预警，一键输出至 \`开发记录/\`。
+3. **发布 / 交接前自动巡检**：发版或写 \`交接.md\` 前一键扫描文档漂移、高耦合漏改、FS 冲突与收集箱未闭环异常。`,
+      },
+      {
+        id: 'note-devlog',
+        projectId: 'proj-codelabe',
+        mdRelPath: '开发记录/2026-12-28-架构与索引联调.md',
+        title: '2026-12-28 架构与索引联调记录',
+        tags: ['开发记录', '周报'],
+        updatedAt: '2026-12-28 23:10',
+        content: `---
+bind_files:
+  - src/engine/ClusterEngine.cpp
+  - src/storage/GraphDao.cpp
+---
+
+# 2026-12-28 开发记录
+
+- 完成 [ClusterEngine::runLeiden](code://codelabe::engine::ClusterEngine::runLeiden) 与分层自动布局对接。
+- 修复 \`GraphDao::upsertFileGraph\` 批量事务更新画布坐标时的锁竞争。`,
+      },
+      {
+        id: 'note-handover',
+        projectId: 'proj-codelabe',
+        mdRelPath: '交接.md',
+        title: '项目交接与发版核对单',
+        tags: ['交接', '发版'],
+        updatedAt: '2026-12-29 10:15',
+        content: `---
+bind_files:
+  - src/engine/GitTracker.cpp
+  - src/mcp/McpServer.cpp
+---
+
+# 交接说明
+
+当前仓库处于 \`v0.2.0-rc1\` 发版前准备阶段：
+
+- 已完成 AST 增量解析与 \`doc/\` 零改写自动绑定。
+- 发版前请先运行顶部工具栏的 **「发布巡检」**，确认无阻断项后再追加巡检报告到本文档末尾。`,
+      },
+      {
+        id: 'note-index',
+        projectId: 'proj-codelabe',
+        mdRelPath: 'Index.md',
+        title: '知识库总目录 (Index)',
+        tags: ['目录'],
+        updatedAt: '2026-12-29 14:25',
+        content: `# CodeLabe 知识库总目录
+
+- **主题架构**：\`主题/Git语义锚点防过期机制.md\`、\`主题/SQLite-WAL与FTS5调优.md\`、\`主题/本机MCP三档权限规范.md\`
+- **开发计划**：\`开发计划/迭代需求-时间线与发布巡检及画布折叠.md\`
+- **开发记录**：\`开发记录/2026-12-28-架构与索引联调.md\`
+- **发版交接**：\`交接.md\``,
       },
       {
         id: 'note-edge-ipc',
         projectId: 'proj-edgevision',
-        mdRelPath: 'vault/edgevision/ipc-frame-contract.md',
+        mdRelPath: '主题/跨端帧推理IPC契约.md',
         title: '跨端帧推理 IPC 协议契约说明',
         tags: ['IPC', 'FlatBuffer', '跨端'],
         updatedAt: '2026-12-28 21:10',
-        content: `# 前端到 C++ 原生推理链路
+        content: `---
+bind_files:
+  - frontend/src/bridge/FrameDispatcher.ts
+  - native/src/InferenceHandler.cpp
+---
+
+# 前端到 C++ 原生推理链路
 
 - 前端发送端：[dispatchFrameToNative](code://edgevision::frontend::dispatchFrameToNative)
 - 后端接收端：[InferenceHandler::onFrameContract](code://edgevision::runtime::InferenceHandler::onFrameContract)
@@ -1017,5 +1113,166 @@ READ of size 8 at 0x604000018a50 thread T3
         createdAt: '2026-12-28 20:55',
       },
     ],
+    gitCommits: [
+      {
+        id: 'commit-1',
+        projectId: 'proj-codelabe',
+        shortOid: '9f3c2a1',
+        dateStr: '2026-12-29',
+        author: 'Lin Chen',
+        summary: 'feat(git): 新增 diffTreeToHead 增量过滤与文件重命名检测',
+        changedFiles: ['src/engine/GitTracker.cpp', 'src/storage/VaultManager.cpp'],
+        additions: 84,
+        deletions: 19,
+      },
+      {
+        id: 'commit-2',
+        projectId: 'proj-codelabe',
+        shortOid: '6d2e84b',
+        dateStr: '2026-12-29',
+        author: 'Lin Chen',
+        summary: 'feat(canvas): 实现集群节点折叠与 Ctrl+F 画布搜索定位条',
+        changedFiles: ['src/ui/canvas/MindMapView.cpp', 'src/engine/ClusterEngine.cpp'],
+        additions: 146,
+        deletions: 28,
+      },
+      {
+        id: 'commit-3',
+        projectId: 'proj-codelabe',
+        shortOid: '3a90f12',
+        dateStr: '2026-12-28',
+        author: 'Lin Chen',
+        summary: 'feat(mcp): 补齐知识库读写与发布巡检 JSON-RPC 工具',
+        changedFiles: ['src/mcp/McpServer.cpp', 'src/storage/VaultManager.cpp'],
+        additions: 118,
+        deletions: 14,
+      },
+      {
+        id: 'commit-4',
+        projectId: 'proj-codelabe',
+        shortOid: '1c74d09',
+        dateStr: '2026-12-27',
+        author: 'Lin Chen',
+        summary: 'perf(storage): GraphDao 批量更新画布坐标与 FTS5 事务优化',
+        changedFiles: ['src/storage/GraphDao.cpp', 'src/engine/TreeSitterParser.cpp'],
+        additions: 63,
+        deletions: 22,
+      },
+      {
+        id: 'commit-5',
+        projectId: 'proj-edgevision',
+        shortOid: '4b8e11d',
+        dateStr: '2026-12-28',
+        author: 'Lin Chen',
+        summary: 'feat(ipc): 对齐 FlatBuffer 帧推理超时丢帧策略',
+        changedFiles: ['frontend/src/bridge/FrameDispatcher.ts', 'native/src/InferenceHandler.cpp'],
+        additions: 42,
+        deletions: 11,
+      },
+    ],
+    fileDiffs: [
+      {
+        projectId: 'proj-codelabe',
+        relPath: 'src/engine/GitTracker.cpp',
+        status: 'modified',
+        additions: 14,
+        deletions: 4,
+        unifiedPatch: `@@ -45,16 +45,26 @@ DriftReport GitTracker::checkDrift(const Project& project,
+     git_repository_open(&repo, project.repoRootPath.c_str());
+ 
+     std::string headOid = resolveHeadOid(repo);
++    auto changedFiles = diffTreeToHead(repo, project.lastIndexedOid, headOid);
+ 
+     DriftReport report{headOid, {}};
+     for (const auto& anchor : anchors) {
+         auto latestSymbol = dao.findSymbolByQname(project.id, anchor.anchoredQname);
+         if (!latestSymbol) continue;
+ 
+-        if (latestSymbol->bodyHash != anchor.anchoredBodyHash) {
+-            report.driftedAnchors.push_back({anchor.id, latestSymbol->qualifiedName});
++        // Compare semantic body_hash with ignore-whitespace policy
++        if (latestSymbol->bodyHash != anchor.anchoredBodyHash) {
++            report.driftedAnchors.push_back({
++                anchor.id,
++                latestSymbol->qualifiedName,
++                "函数体新增 diffTreeToHead 增量过滤分支与 rename 检测"
++            });
+         }
+     }`,
+      },
+      {
+        projectId: 'proj-codelabe',
+        relPath: 'src/storage/VaultManager.cpp',
+        status: 'modified',
+        additions: 9,
+        deletions: 2,
+        unifiedPatch: `@@ -112,8 +112,15 @@ std::vector<std::string> VaultManager::extractCodeAnchors(
+     static const std::regex kPattern(R"(code://([A-Za-z0-9_:.<>/-]+))");
+     std::vector<std::string> anchors;
++    // Also extract YAML bind_files & inline backtick symbol tokens
++    auto bindings = extractBindings(markdownBody);
++    for (const auto& sym : bindings.boundSymbols) {
++        anchors.emplace_back(sym);
++    }
+     for (auto it = std::cregex_iterator(markdownBody.begin(), markdownBody.end(), kPattern);
+          it != std::cregex_iterator(); ++it) {
+         anchors.emplace_back((*it)[1].str());
+     }`,
+      },
+      {
+        projectId: 'proj-codelabe',
+        relPath: 'src/ui/canvas/MindMapView.cpp',
+        status: 'modified',
+        additions: 18,
+        deletions: 3,
+        unifiedPatch: `@@ -154,6 +154,21 @@ void MindMapView::updateSemanticZoom(qreal scaleFactor) {
+     if (nextTier != currentTier_) {
+         currentTier_ = nextTier;
+         emit semanticTierChanged(nextTier);
+     }
++}
++
++void MindMapView::collapseGroup(const QString& groupKey, const QString& label) {
++    // Hide member symbol cards and re-route external edges to CollapsedGroupItem
++    collapsedGroups_[groupKey] = label;
++    rebuildCollapsedProxies();
+ }`,
+      },
+      {
+        projectId: 'proj-codelabe',
+        relPath: 'src/mcp/McpServer.cpp',
+        status: 'modified',
+        additions: 11,
+        deletions: 1,
+        unifiedPatch: `@@ -136,6 +136,16 @@ RpcResponse McpServer::handleJsonRpc(const RpcRequest& req) {
+     if (req.method == "upsert_review_card") {
+         if (permission_ != Permission::ReadWrite) {
+             return RpcResponse::forbidden("ReadOnly mode blocks canvas writes");
+         }
++    } else if (req.method == "run_release_checklist") {
++        auto report = ReleaseChecklistEngine::runForProject(activeProjectId_, dao_, git_);
++        return RpcResponse::ok(serializeChecklist(report));
+     }`,
+      },
+      {
+        projectId: 'proj-edgevision',
+        relPath: 'native/src/InferenceHandler.cpp',
+        status: 'modified',
+        additions: 6,
+        deletions: 1,
+        unifiedPatch: `@@ -185,6 +185,11 @@ InferResponse InferenceHandler::onFrameContract(const FlatBufferView& payload) {
+     auto tensor = zeroCopyDecode(payload);
++    if (payload.deadlineMs() > 33) {
++        telemetry_.recordDroppedFrame();
++        return InferResponse::dropped();
++    }
+     auto detections = onnxSession_->run(tensor);`,
+      },
+    ],
+    workingTreeFiles: {
+      // GitTracker.cpp is modified in working tree while its 84%-coupled partner TreeSitterParser.cpp is untouched -> triggers real missed-coupling alert in Release Checklist!
+      'proj-codelabe': ['src/engine/GitTracker.cpp'],
+      'proj-edgevision': ['native/src/InferenceHandler.cpp'],
+    },
   };
 }

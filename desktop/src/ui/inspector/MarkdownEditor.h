@@ -18,6 +18,7 @@ public:
     explicit MarkdownEditor(QWidget* parent = nullptr);
 
     void loadNote(const QString& mdRelPath, const QString& markdownText);
+    void setEditMode(bool editing);
     QString currentMarkdown() const;
 
 signals:

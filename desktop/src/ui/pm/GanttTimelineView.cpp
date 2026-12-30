@@ -2,12 +2,18 @@
 
 #include <QDate>
 #include <QPainter>
+#include <algorithm>
 #include <unordered_map>
 
 namespace codelabe::ui {
 
 GanttTimelineView::GanttTimelineView(QWidget* parent) : QWidget(parent) {
-    setMinimumHeight(320);
+    setMinimumHeight(340);
+}
+
+void GanttTimelineView::applyTheme(const ThemePalette& palette) {
+    palette_ = palette;
+    update();
 }
 
 std::unordered_set<int64_t> GanttTimelineView::detectConflictSuccessors(
@@ -45,11 +51,11 @@ void GanttTimelineView::setSchedule(
 void GanttTimelineView::paintEvent(QPaintEvent* /*event*/) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    p.fillRect(rect(), QColor("#FFFFFF"));
+    p.fillRect(rect(), palette_.surface);
 
     if (tasks_.empty()) {
-        p.setPen(QColor("#64748B"));
-        p.drawText(rect(), Qt::AlignCenter, "暂无甘特图任务数据");
+        p.setPen(palette_.textMuted);
+        p.drawText(rect(), Qt::AlignCenter, QStringLiteral("暂无甘特图任务数据"));
         return;
     }
 
@@ -65,50 +71,95 @@ void GanttTimelineView::paintEvent(QPaintEvent* /*event*/) {
     }
 
     const int totalDays = std::max(10, static_cast<int>(minDate.daysTo(maxDate)) + 2);
-    const int leftMargin = 280;
+    const int leftMargin = 296;
     const int rightMargin = 24;
-    const int rowHeight = 46;
+    const int headerHeight = 36;
+    const int rowHeight = 52;
     const int chartWidth = std::max(160, width() - leftMargin - rightMargin);
+
+    // Calendar ruler header
+    p.fillRect(QRect(0, 0, width(), headerHeight), palette_.ganttRowAlt);
+    p.setPen(palette_.ganttGridLine);
+    p.drawLine(0, headerHeight, width(), headerHeight);
+    p.drawLine(leftMargin, 0, leftMargin, height());
+
+    QFont headerFont = p.font();
+    headerFont.setPointSize(8);
+    headerFont.setBold(true);
+    p.setFont(headerFont);
+    p.setPen(palette_.textMuted);
+    p.drawText(QRect(16, 0, leftMargin - 24, headerHeight), Qt::AlignVCenter | Qt::AlignLeft,
+               QStringLiteral("任务 / Git 分支与里程碑"));
+
+    const int tickStep = std::max(1, totalDays / 8);
+    for (int d = 0; d <= totalDays; d += tickStep) {
+        const int x = leftMargin + (d * chartWidth) / totalDays;
+        p.setPen(palette_.ganttGridLine);
+        p.drawLine(x, headerHeight, x, height());
+        p.setPen(palette_.textMuted);
+        p.drawText(QRect(x + 4, 0, 72, headerHeight), Qt::AlignVCenter | Qt::AlignLeft,
+                   minDate.addDays(d).toString(QStringLiteral("MM-dd")));
+    }
 
     for (std::size_t i = 0; i < tasks_.size(); ++i) {
         const auto& t = tasks_[i];
-        const int y = 20 + static_cast<int>(i) * rowHeight;
+        const int y = headerHeight + static_cast<int>(i) * rowHeight;
         const bool conflict = conflictingTaskIds_.contains(t.id);
 
         if (conflict) {
-            p.fillRect(QRect(0, y - 4, width(), rowHeight - 4), QColor("#FEF2F2"));
+            p.fillRect(QRect(0, y, width(), rowHeight), palette_.ganttConflictRow);
+        } else if (i % 2 == 1) {
+            p.fillRect(QRect(0, y, width(), rowHeight), palette_.ganttRowAlt);
         }
 
+        p.setPen(palette_.ganttGridLine);
+        p.drawLine(0, y + rowHeight, width(), y + rowHeight);
+
         // Left task title + branch
-        p.setPen(conflict ? QColor("#DC2626") : QColor("#0F172A"));
-        p.drawText(QRect(16, y, leftMargin - 28, 20), Qt::AlignVCenter | Qt::AlignLeft,
+        QFont titleFont = p.font();
+        titleFont.setBold(true);
+        titleFont.setPointSize(9);
+        p.setFont(titleFont);
+        p.setPen(conflict ? palette_.ganttConflictBar : palette_.textPrimary);
+        p.drawText(QRect(16, y + 6, leftMargin - 28, 20), Qt::AlignVCenter | Qt::AlignLeft,
                    QString::fromStdString(t.title));
 
-        p.setPen(QColor("#64748B"));
+        QFont subFont = p.font();
+        subFont.setBold(false);
+        subFont.setPointSize(8);
+        p.setFont(subFont);
+        p.setPen(conflict ? palette_.ganttConflictBar : palette_.textMuted);
         QString sub = QString::fromStdString(t.gitBranch);
-        if (!t.gitTag.empty()) sub += " · " + QString::fromStdString(t.gitTag);
-        if (conflict) sub += " · 依赖冲突";
-        p.drawText(QRect(16, y + 18, leftMargin - 28, 18), Qt::AlignVCenter | Qt::AlignLeft, sub);
+        if (!t.gitTag.empty()) sub += QStringLiteral(" · ") + QString::fromStdString(t.gitTag);
+        if (conflict) sub += QStringLiteral(" · FS 依赖冲突");
+        p.drawText(QRect(16, y + 26, leftMargin - 28, 18), Qt::AlignVCenter | Qt::AlignLeft, sub);
 
-        // Timeline bar
+        // Timeline bar with translucent track + solid progress fill
         const QDate s = QDate::fromString(QString::fromStdString(t.startDate), Qt::ISODate);
         const QDate e = QDate::fromString(QString::fromStdString(t.dueDate), Qt::ISODate);
         const int startOffset = s.isValid() ? static_cast<int>(minDate.daysTo(s)) : 0;
         const int durDays = (s.isValid() && e.isValid()) ? std::max(1, static_cast<int>(s.daysTo(e)) + 1) : 3;
 
         const int barX = leftMargin + (startOffset * chartWidth) / totalDays;
-        const int barW = std::max(36, (durDays * chartWidth) / totalDays);
-        const QRect barRect(barX, y + 6, barW, 24);
+        const int barW = std::max(44, (durDays * chartWidth) / totalDays);
+        const QRect barRect(barX, y + 13, barW, 26);
 
-        const QColor fill = conflict ? QColor("#DC2626")
-                          : (t.status == "DONE" ? QColor("#16A34A") : QColor("#2563EB"));
+        const QColor fill = conflict ? palette_.ganttConflictBar
+                          : (t.status == "DONE" ? palette_.ganttDoneBar : palette_.accentPrimary);
+        QColor track = fill;
+        track.setAlpha(palette_.isDark ? 95 : 70);
+
         p.setPen(Qt::NoPen);
-        p.setBrush(fill);
+        p.setBrush(track);
         p.drawRoundedRect(barRect, 6, 6);
 
+        const int progW = std::max(6, (barW * std::clamp(t.progress, 0, 100)) / 100);
+        p.setBrush(fill);
+        p.drawRoundedRect(QRect(barRect.x(), barRect.y(), progW, barRect.height()), 6, 6);
+
         p.setPen(QColor("#FFFFFF"));
-        p.drawText(barRect.adjusted(6, 0, -6, 0), Qt::AlignVCenter | Qt::AlignLeft,
-                   QString("%1%").arg(t.progress));
+        p.drawText(barRect.adjusted(8, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft,
+                   QStringLiteral("%1%").arg(t.progress));
     }
 }
 

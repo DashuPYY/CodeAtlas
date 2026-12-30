@@ -5,6 +5,7 @@
 
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace codelabe::storage {
@@ -25,15 +26,21 @@ public:
         const std::vector<core::SymbolEdge>& edges
     );
 
+    void deleteSourceFile(int64_t projectId, const std::string& relPath);
+    void deleteStaticOutgoingEdgesForFile(int64_t projectId, int64_t fileId);
+    int relinkReferencesForFile(int64_t projectId, int64_t fileId);
+
     std::vector<core::SourceFile> listSourceFiles(int64_t projectId);
     std::vector<core::Symbol> listSymbols(int64_t projectId);
     std::optional<core::Symbol> findSymbolByQname(int64_t projectId, const std::string& qname);
     std::vector<core::SymbolEdge> listSymbolEdges(int64_t projectId);
     void replaceProjectEdges(int64_t projectId, const std::vector<core::SymbolEdge>& edges);
+    void upsertSymbolEdges(int64_t projectId, const std::vector<core::SymbolEdge>& edges);
     void updateSymbolClusterAndDegrees(int64_t symbolId, int clusterId, int inDegree, int outDegree);
 
     int64_t upsertCanvasNode(const core::CanvasNode& node);
     void updateCanvasNodePosition(int64_t nodeId, double posX, double posY);
+    void updateCanvasNodePositionsBatch(const std::vector<std::tuple<int64_t, double, double>>& positions);
     void deleteCanvasNode(int64_t nodeId);
     std::vector<core::CanvasNode> listCanvasNodes(int64_t projectId, const std::string& board = "main");
 

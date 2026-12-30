@@ -4,6 +4,7 @@
 #include "storage/GraphDao.h"
 #include "storage/VaultManager.h"
 #include "ui/MainWindow.h"
+#include "ui/theme/ThemeEngine.h"
 
 #include <QApplication>
 #include <QDir>
@@ -34,6 +35,7 @@ int main(int argc, char* argv[]) {
     app.setOrganizationName(QStringLiteral("CodeLabe"));
     app.setApplicationVersion(QStringLiteral("0.1.0"));
     app.setWindowIcon(QIcon(QStringLiteral(":/resources/icons/codelabe.svg")));
+    codelabe::ui::ThemeEngine::initializeApplicationStyle(app, false);
 
     const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     QDir().mkpath(dataDir);
@@ -68,6 +70,7 @@ int main(int argc, char* argv[]) {
         codelabe::ui::MainWindow* mainWindowPtr = nullptr;
         codelabe::mcp::McpServer mcpServer(
             dao,
+            vault,
             undoStack,
             [&mainWindowPtr]() {
                 if (mainWindowPtr) {

@@ -6,12 +6,13 @@ if(APPLE)
 endif()
 
 option(CODELABE_BUILD_TESTS "Build Catch2 unit tests" ON)
+option(CODELABE_USE_QLEMENTINE "Use oclero/qlementine modern Qt 6 QStyle engine" ON)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network Concurrent)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Svg Network Concurrent)
 qt_standard_project_setup()
 
 find_package(unofficial-libgit2 CONFIG REQUIRED)
@@ -23,6 +24,7 @@ find_package(spdlog CONFIG REQUIRED)
 
 include(cmake/CompilerWarnings.cmake)
 include(cmake/TreeSitterGrammars.cmake)
+include(cmake/Qlementine.cmake)
 include(cmake/Deploy.cmake)
 
 # Pure C++20 engine/storage library (zero QWidget dependency)
@@ -35,6 +37,7 @@ add_library(codelabe_core STATIC
     src/engine/ClangdClient.cpp
     src/engine/ClusterEngine.cpp
     src/engine/FileWatcher.cpp
+    src/engine/ReleaseChecklistEngine.cpp
 )
 target_include_directories(codelabe_core PUBLIC src)
 target_link_libraries(codelabe_core PUBLIC
@@ -77,15 +80,19 @@ qt_add_executable(CodeLabe
     src/mcp/McpServer.cpp
     src/mcp/UndoCommands.cpp
     src/ui/MainWindow.cpp
+    src/ui/theme/ThemeEngine.cpp
     src/ui/canvas/MindMapView.cpp
     src/ui/canvas/MindNodeItem.cpp
     src/ui/canvas/BundledEdgeItem.cpp
     src/ui/canvas/RadialMenu.cpp
     src/ui/inspector/CodePreviewer.cpp
+    src/ui/inspector/DocDiffView.cpp
     src/ui/inspector/MarkdownEditor.cpp
     src/ui/pm/ProjectCardsView.cpp
     src/ui/pm/KanbanBoardView.cpp
     src/ui/pm/GanttTimelineView.cpp
+    src/ui/pm/ActivityTimelineView.cpp
+    src/ui/pm/ReleaseChecklistDialog.cpp
     src/ui/inbox/InboxDialog.cpp
     ${PLATFORM_SOURCES}
 )
@@ -96,15 +103,30 @@ qt_add_resources(CodeLabe "codelabe_resources"
         resources/sql/schema_v1.sql
         resources/themes/light.qss
         resources/themes/dark.qss
+        resources/themes/qlementine_light.json
+        resources/themes/qlementine_dark.json
         resources/icons/codelabe.svg
+        resources/icons/mindmap.svg
+        resources/icons/projects.svg
+        resources/icons/folder_scan.svg
+        resources/icons/layout.svg
+        resources/icons/checklist.svg
+        resources/icons/inbox.svg
+        resources/icons/sidebar_right.svg
+        resources/icons/undo.svg
+        resources/icons/redo.svg
+        resources/icons/sun.svg
+        resources/icons/moon.svg
 )
 
 target_link_libraries(CodeLabe PRIVATE
     codelabe_core
     Qt6::Widgets
+    Qt6::Svg
     Qt6::Network
     Qt6::Concurrent
 )
+codelabe_setup_qlementine(CodeLabe)
 codelabe_apply_warnings(CodeLabe)
 
 if(MSVC)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Models.h"
+#include "ui/theme/ThemePalette.h"
 
 #include <QWidget>
 #include <unordered_set>
@@ -21,6 +22,7 @@ public:
         const std::vector<core::TaskItem>& tasks,
         const std::vector<core::TaskDependency>& dependencies
     );
+    void applyTheme(const ThemePalette& palette);
 
     static std::unordered_set<int64_t> detectConflictSuccessors(
         const std::vector<core::TaskItem>& tasks,
@@ -34,6 +36,7 @@ private:
     std::vector<core::TaskItem> tasks_;
     std::vector<core::TaskDependency> dependencies_;
     std::unordered_set<int64_t> conflictingTaskIds_;
+    ThemePalette palette_{ThemePalette::light()};
 };
 
 } // namespace codelabe::ui

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ui/theme/ThemePalette.h"
+
 #include <QPoint>
 #include <QString>
 #include <QWidget>
@@ -21,6 +23,7 @@ public:
     explicit RadialMenu(QWidget* parent = nullptr);
 
     void popupAt(const QPoint& globalCenter);
+    void applyTheme(const ThemePalette& palette);
 
 signals:
     void actionTriggered(const QString& actionId);
@@ -41,6 +44,7 @@ private:
 
     std::vector<Sector> sectors_;
     int hoveredIndex_{-1};
+    ThemePalette palette_{ThemePalette::light()};
 };
 
 } // namespace codelabe::ui

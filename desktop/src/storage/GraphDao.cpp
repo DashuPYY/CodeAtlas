@@ -3,8 +3,10 @@
 #include <SQLiteCpp/Transaction.h>
 #include <cctype>
 #include <chrono>
+#include <deque>
 #include <spdlog/spdlog.h>
 #include <sstream>
+#include <unordered_map>
 
 namespace codelabe::storage {
 
@@ -164,7 +166,23 @@ int64_t GraphDao::upsertFileGraph(
     idQuery.bind(2, file.relPath);
     const int64_t fileId = idQuery.executeStep() ? idQuery.getColumn(0).getInt64() : 0;
 
-    // Remove old symbols and FTS entries for this file
+    // Load existing symbol IDs for this file so unchanged symbols keep their stable IDs
+    // (preserving incoming cross-file symbol_edges, canvas_nodes, and note_anchors).
+    std::unordered_map<std::string, std::deque<int64_t>> existingByKey;
+    {
+        SQLite::Statement prevQ(
+            db_.raw(),
+            "SELECT id, qualified_name, kind FROM symbols WHERE file_id = ?1 ORDER BY id ASC;"
+        );
+        prevQ.bind(1, fileId);
+        while (prevQ.executeStep()) {
+            const int64_t oldId = prevQ.getColumn(0).getInt64();
+            const std::string key = prevQ.getColumn(1).getString() + "|" + prevQ.getColumn(2).getString();
+            existingByKey[key].push_back(oldId);
+        }
+    }
+
+    // Clear old FTS entries for this file before refreshing symbols
     SQLite::Statement delFts(
         db_.raw(),
         "DELETE FROM search_fts WHERE entity_type = 'symbol' AND entity_id IN (SELECT id FROM symbols WHERE file_id = ?1);"
@@ -172,10 +190,11 @@ int64_t GraphDao::upsertFileGraph(
     delFts.bind(1, fileId);
     delFts.exec();
 
-    SQLite::Statement delSyms(db_.raw(), "DELETE FROM symbols WHERE file_id = ?1;");
-    delSyms.bind(1, fileId);
-    delSyms.exec();
-
+    SQLite::Statement updSym(
+        db_.raw(),
+        "UPDATE symbols SET short_name = ?1, signature = ?2, start_line = ?3, end_line = ?4, body_hash = ?5 "
+        "WHERE id = ?6;"
+    );
     SQLite::Statement insSym(
         db_.raw(),
         "INSERT INTO symbols (project_id, file_id, qualified_name, short_name, kind, signature, start_line, end_line, body_hash, cluster_id, in_degree, out_degree) "
@@ -187,22 +206,40 @@ int64_t GraphDao::upsertFileGraph(
     );
 
     for (const auto& sym : symbols) {
-        insSym.reset();
-        insSym.clearBindings();
-        insSym.bind(1, projectId);
-        insSym.bind(2, fileId);
-        insSym.bind(3, sym.qualifiedName);
-        insSym.bind(4, sym.shortName);
-        insSym.bind(5, sym.kind);
-        insSym.bind(6, sym.signature);
-        insSym.bind(7, sym.startLine);
-        insSym.bind(8, sym.endLine);
-        insSym.bind(9, sym.bodyHash);
-        insSym.bind(10, sym.clusterId);
-        insSym.bind(11, sym.inDegree);
-        insSym.bind(12, sym.outDegree);
-        insSym.exec();
-        const int64_t symId = db_.raw().getLastInsertRowid();
+        const std::string key = sym.qualifiedName + "|" + sym.kind;
+        int64_t symId = 0;
+        auto it = existingByKey.find(key);
+        if (it != existingByKey.end() && !it->second.empty()) {
+            symId = it->second.front();
+            it->second.pop_front();
+
+            updSym.reset();
+            updSym.clearBindings();
+            updSym.bind(1, sym.shortName);
+            updSym.bind(2, sym.signature);
+            updSym.bind(3, sym.startLine);
+            updSym.bind(4, sym.endLine);
+            updSym.bind(5, sym.bodyHash);
+            updSym.bind(6, symId);
+            updSym.exec();
+        } else {
+            insSym.reset();
+            insSym.clearBindings();
+            insSym.bind(1, projectId);
+            insSym.bind(2, fileId);
+            insSym.bind(3, sym.qualifiedName);
+            insSym.bind(4, sym.shortName);
+            insSym.bind(5, sym.kind);
+            insSym.bind(6, sym.signature);
+            insSym.bind(7, sym.startLine);
+            insSym.bind(8, sym.endLine);
+            insSym.bind(9, sym.bodyHash);
+            insSym.bind(10, sym.clusterId);
+            insSym.bind(11, sym.inDegree);
+            insSym.bind(12, sym.outDegree);
+            insSym.exec();
+            symId = db_.raw().getLastInsertRowid();
+        }
 
         insFts.reset();
         insFts.clearBindings();
@@ -211,6 +248,17 @@ int64_t GraphDao::upsertFileGraph(
         insFts.bind(3, sym.shortName);
         insFts.bind(4, sym.qualifiedName + " " + sym.signature);
         insFts.exec();
+    }
+
+    // Remove symbols that no longer exist in this file
+    SQLite::Statement delRemovedSym(db_.raw(), "DELETE FROM symbols WHERE id = ?1;");
+    for (const auto& [_, leftoverIds] : existingByKey) {
+        for (int64_t staleId : leftoverIds) {
+            delRemovedSym.reset();
+            delRemovedSym.clearBindings();
+            delRemovedSym.bind(1, staleId);
+            delRemovedSym.exec();
+        }
     }
 
     SQLite::Statement insEdge(
@@ -234,6 +282,84 @@ int64_t GraphDao::upsertFileGraph(
 
     tx.commit();
     return fileId;
+}
+
+void GraphDao::deleteSourceFile(int64_t projectId, const std::string& relPath) {
+    std::lock_guard<std::mutex> lock(db_.mutex());
+    SQLite::Transaction tx(db_.raw());
+
+    SQLite::Statement idQuery(
+        db_.raw(),
+        "SELECT id FROM source_files WHERE project_id = ?1 AND rel_path = ?2;"
+    );
+    idQuery.bind(1, projectId);
+    idQuery.bind(2, relPath);
+    if (idQuery.executeStep()) {
+        const int64_t fileId = idQuery.getColumn(0).getInt64();
+        SQLite::Statement delFts(
+            db_.raw(),
+            "DELETE FROM search_fts WHERE entity_type = 'symbol' "
+            "AND entity_id IN (SELECT id FROM symbols WHERE file_id = ?1);"
+        );
+        delFts.bind(1, fileId);
+        delFts.exec();
+
+        SQLite::Statement delFile(db_.raw(), "DELETE FROM source_files WHERE id = ?1;");
+        delFile.bind(1, fileId);
+        delFile.exec();
+    }
+
+    tx.commit();
+}
+
+void GraphDao::deleteStaticOutgoingEdgesForFile(int64_t projectId, int64_t fileId) {
+    std::lock_guard<std::mutex> lock(db_.mutex());
+    SQLite::Statement del(
+        db_.raw(),
+        "DELETE FROM symbol_edges "
+        "WHERE project_id = ?1 "
+        "  AND confidence = 'EXTRACTED' "
+        "  AND src_symbol_id IN (SELECT id FROM symbols WHERE file_id = ?2);"
+    );
+    del.bind(1, projectId);
+    del.bind(2, fileId);
+    del.exec();
+}
+
+int GraphDao::relinkReferencesForFile(int64_t projectId, int64_t fileId) {
+    std::lock_guard<std::mutex> lock(db_.mutex());
+    SQLite::Transaction tx(db_.raw());
+
+    SQLite::Statement relinkCanvas(
+        db_.raw(),
+        "UPDATE canvas_nodes "
+        "SET target_symbol_id = ("
+        "  SELECT s.id FROM symbols s "
+        "  WHERE s.project_id = ?1 AND s.file_id = ?2 AND s.short_name = canvas_nodes.title "
+        "  ORDER BY s.start_line ASC LIMIT 1"
+        ") "
+        "WHERE project_id = ?1 AND target_file_id = ?2 AND target_symbol_id IS NULL;"
+    );
+    relinkCanvas.bind(1, projectId);
+    relinkCanvas.bind(2, fileId);
+    const int canvasRelinked = relinkCanvas.exec();
+
+    SQLite::Statement relinkAnchors(
+        db_.raw(),
+        "UPDATE note_anchors "
+        "SET symbol_id = ("
+        "  SELECT s.id FROM symbols s "
+        "  WHERE s.project_id = ?1 AND s.qualified_name = note_anchors.anchored_qname "
+        "  LIMIT 1"
+        ") "
+        "WHERE file_id = ?2 AND symbol_id IS NULL;"
+    );
+    relinkAnchors.bind(1, projectId);
+    relinkAnchors.bind(2, fileId);
+    const int anchorsRelinked = relinkAnchors.exec();
+
+    tx.commit();
+    return canvasRelinked + anchorsRelinked;
 }
 
 std::vector<core::SourceFile> GraphDao::listSourceFiles(int64_t projectId) {
@@ -372,6 +498,35 @@ void GraphDao::replaceProjectEdges(int64_t projectId, const std::vector<core::Sy
     tx.commit();
 }
 
+void GraphDao::upsertSymbolEdges(int64_t projectId, const std::vector<core::SymbolEdge>& edges) {
+    if (edges.empty()) return;
+    std::lock_guard<std::mutex> lock(db_.mutex());
+    SQLite::Transaction tx(db_.raw());
+
+    SQLite::Statement insEdge(
+        db_.raw(),
+        "INSERT OR REPLACE INTO symbol_edges (project_id, src_symbol_id, dst_symbol_id, edge_kind, confidence, label, weight) "
+        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);"
+    );
+    for (const auto& edge : edges) {
+        if (edge.srcSymbolId <= 0 || edge.dstSymbolId <= 0 || edge.srcSymbolId == edge.dstSymbolId) {
+            continue;
+        }
+        insEdge.reset();
+        insEdge.clearBindings();
+        insEdge.bind(1, projectId);
+        insEdge.bind(2, edge.srcSymbolId);
+        insEdge.bind(3, edge.dstSymbolId);
+        insEdge.bind(4, edge.edgeKind);
+        insEdge.bind(5, edge.confidence);
+        insEdge.bind(6, edge.label);
+        insEdge.bind(7, edge.weight);
+        insEdge.exec();
+    }
+
+    tx.commit();
+}
+
 void GraphDao::updateSymbolClusterAndDegrees(int64_t symbolId, int clusterId, int inDegree, int outDegree) {
     std::lock_guard<std::mutex> lock(db_.mutex());
     SQLite::Statement stmt(
@@ -434,6 +589,24 @@ void GraphDao::updateCanvasNodePosition(int64_t nodeId, double posX, double posY
     stmt.bind(2, posY);
     stmt.bind(3, nodeId);
     stmt.exec();
+}
+
+void GraphDao::updateCanvasNodePositionsBatch(
+    const std::vector<std::tuple<int64_t, double, double>>& positions
+) {
+    if (positions.empty()) return;
+    std::lock_guard<std::mutex> lock(db_.mutex());
+    SQLite::Transaction tx(db_.raw());
+    SQLite::Statement stmt(db_.raw(), "UPDATE canvas_nodes SET pos_x = ?1, pos_y = ?2 WHERE id = ?3;");
+    for (const auto& [nodeId, posX, posY] : positions) {
+        stmt.reset();
+        stmt.clearBindings();
+        stmt.bind(1, posX);
+        stmt.bind(2, posY);
+        stmt.bind(3, nodeId);
+        stmt.exec();
+    }
+    tx.commit();
 }
 
 void GraphDao::deleteCanvasNode(int64_t nodeId) {

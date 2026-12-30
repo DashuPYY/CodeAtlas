@@ -1,10 +1,12 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   CalendarClock,
+  ClipboardCheck,
   FolderGit2,
   GitBranch,
+  History,
   KanbanSquare,
   LayoutGrid,
   List,
@@ -18,13 +20,19 @@ import {
   parseIsoDate,
 } from '../core/ganttEngine';
 import type { PmViewMode, TaskItem, TaskStatus, WorkspaceState } from '../core/models';
+import { ActivityTimelinePanel } from './ActivityTimelinePanel';
 
 interface ProjectManagementViewProps {
   state: WorkspaceState;
+  initialViewMode?: PmViewMode;
   onOpenProjectMindMap: (projectId: string) => void;
   onUpdateTaskStatus: (taskId: string, status: TaskStatus) => void;
   onCreateTask: (task: Omit<TaskItem, 'id' | 'sortOrder'>) => void;
   onResolveGanttConflict: (successorId: string) => void;
+  onOpenReleaseChecklist: () => void;
+  onOpenNote: (noteId: string) => void;
+  onFocusSymbol: (symbolId: string) => void;
+  onExportWeeklyReport: (relPath: string, markdown: string) => void;
 }
 
 const STATUS_LABELS: Record<TaskStatus, string> = {
@@ -38,15 +46,26 @@ const STATUS_ORDER: TaskStatus[] = ['TODO', 'IN_PROGRESS', 'REVIEW', 'DONE'];
 
 export function ProjectManagementView({
   state,
+  initialViewMode,
   onOpenProjectMindMap,
   onUpdateTaskStatus,
   onCreateTask,
   onResolveGanttConflict,
+  onOpenReleaseChecklist,
+  onOpenNote,
+  onFocusSymbol,
+  onExportWeeklyReport,
 }: ProjectManagementViewProps) {
-  const [viewMode, setViewMode] = useState<PmViewMode>('gantt');
+  const [viewMode, setViewMode] = useState<PmViewMode>(initialViewMode || 'gantt');
   const [filterProjectId, setFilterProjectId] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [showNewTaskForm, setShowNewTaskForm] = useState(false);
+
+  useEffect(() => {
+    if (initialViewMode) {
+      setViewMode(initialViewMode);
+    }
+  }, [initialViewMode]);
 
   // New Task form state
   const [newTitle, setNewTitle] = useState('');
@@ -111,10 +130,10 @@ export function ProjectManagementView({
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
           <div className="space-y-1">
             <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              全栈研发项目管理四视图
+              全栈研发项目管理五视图
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400">
-              统一追踪多仓库演进进度、Git 分支与里程碑标签，自动检测甘特图任务前后依赖冲突。
+              统一追踪多仓库进度、Git 提交动态时间线、文档演进与甘特图依赖冲突，支持一键发布前巡检与周报导出。
             </p>
           </div>
 
@@ -130,6 +149,7 @@ export function ProjectManagementView({
                   { id: 'list', label: '任务列表', icon: List },
                   { id: 'kanban', label: '研发看板', icon: KanbanSquare },
                   { id: 'gantt', label: '甘特时间轴', icon: CalendarClock },
+                  { id: 'timeline', label: '动态时间线', icon: History },
                 ] as Array<{ id: PmViewMode; label: string; icon: typeof List }>
               ).map((tab) => {
                 const Icon = tab.icon;
@@ -153,6 +173,15 @@ export function ProjectManagementView({
                 );
               })}
             </div>
+
+            <button
+              type="button"
+              onClick={onOpenReleaseChecklist}
+              className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <ClipboardCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              发布巡检
+            </button>
 
             <button
               type="button"
@@ -295,7 +324,7 @@ export function ProjectManagementView({
         )}
 
         {/* Filter Bar (for task views) */}
-        {viewMode !== 'cards' && (
+        {viewMode !== 'cards' && viewMode !== 'timeline' && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 flex-wrap">
               <div className="relative w-64">
@@ -711,6 +740,17 @@ export function ProjectManagementView({
               </div>
             )}
           </div>
+        )}
+
+        {/* View 5: Activity Timeline + Weekly Report Export */}
+        {viewMode === 'timeline' && (
+          <ActivityTimelinePanel
+            state={state}
+            filterProjectId={filterProjectId}
+            onOpenNote={onOpenNote}
+            onFocusSymbol={onFocusSymbol}
+            onExportWeeklyReport={onExportWeeklyReport}
+          />
         )}
       </div>
     </main>

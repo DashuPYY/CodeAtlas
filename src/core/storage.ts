@@ -1,7 +1,7 @@
 import type { WorkspaceState } from './models';
 import { createInitialWorkspaceState } from './seedData';
 
-const STORAGE_KEY = 'codelabe_local_vault_v1';
+const STORAGE_KEY = 'codelabe_local_vault_v2';
 const THEME_KEY = 'codelabe_theme_v1';
 
 export function loadWorkspaceState(): WorkspaceState {
@@ -16,7 +16,9 @@ export function loadWorkspaceState(): WorkspaceState {
       !parsed ||
       !Array.isArray(parsed.projects) ||
       !Array.isArray(parsed.symbols) ||
-      !Array.isArray(parsed.canvasNodes)
+      !Array.isArray(parsed.canvasNodes) ||
+      !Array.isArray(parsed.gitCommits) ||
+      !Array.isArray(parsed.fileDiffs)
     ) {
       return createInitialWorkspaceState();
     }

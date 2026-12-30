@@ -51,10 +51,40 @@ const MCP_TOOLS: Array<{
     description: '检索纯本地 Markdown Vault 笔记并提取 code:// 语义锚点。',
   },
   {
+    id: 'list_notes',
+    label: 'list_notes',
+    mode: '读操作',
+    description: '列出 doc/ 知识库全部文档路径、标题与最近更新时间。',
+  },
+  {
+    id: 'read_note',
+    label: 'read_note',
+    mode: '读操作',
+    description: '按相对路径读取知识库指定 .md 文档全文（含 YAML Frontmatter）。',
+  },
+  {
+    id: 'get_doc_context',
+    label: 'get_doc_context',
+    mode: '读操作',
+    description: '一键打包某篇文档绑定的源码文件范围、画布节点数与关联 Git Diff。',
+  },
+  {
+    id: 'run_release_checklist',
+    label: 'run_release_checklist',
+    mode: '读操作',
+    description: '运行发布/交接前巡检，返回文档漂移、漏改耦合、排期冲突与 Markdown 报告。',
+  },
+  {
     id: 'upsert_review_card',
     label: 'upsert_review_card',
     mode: '写操作',
     description: '向空间画布写入复盘卡片并压入 UndoStack（仅“可读写”模式允许）。',
+  },
+  {
+    id: 'write_note',
+    label: 'write_note',
+    mode: '写操作',
+    description: '向 doc/ 知识库安全写入或更新 .md 文档并自动同步语义锚点（仅“可读写”允许）。',
   },
 ];
 
@@ -70,6 +100,10 @@ export function ArchitectureSpecView({
     'codelabe::engine::GitTracker::checkDrift'
   );
   const [noteQuery, setNoteQuery] = useState('Git');
+  const [mdRelPath, setMdRelPath] = useState('主题/Git语义锚点防过期机制.md');
+  const [noteContent, setNoteContent] = useState(
+    '---\nbind_files:\n  - src/engine/GitTracker.cpp\n---\n\n# AI 巡检补充记录\n\n已核对 [checkDrift](code://codelabe::engine::GitTracker::checkDrift) 逻辑并记录交接要点。'
+  );
   const [cardTitle, setCardTitle] = useState('AI 架构巡检：补充 Git rename 防抖测试');
   const [cardSummary, setCardSummary] = useState(
     '由本机 MCP 写入，建议在 GitTracker::checkDrift 增加跨目录 rename 单元测试。'
@@ -96,6 +130,8 @@ export function ArchitectureSpecView({
       projectId: state.activeProjectId,
       qualifiedName: targetSymbol,
       query: noteQuery,
+      mdRelPath,
+      content: noteContent,
       title: cardTitle,
       summary: cardSummary,
       targetSymbol,
@@ -109,8 +145,11 @@ export function ArchitectureSpecView({
     );
     setLastResult(result);
 
-    if (result.ok && result.mutatedNode) {
-      onApplyMcpWrite(`MCP: ${cardTitle}`, result);
+    if (result.ok && (result.mutatedNode || result.mutatedNote)) {
+      const label = result.mutatedNote
+        ? `MCP 写入文档：${result.mutatedNote.mdRelPath}`
+        : `MCP: ${cardTitle}`;
+      onApplyMcpWrite(label, result);
     }
   };
 
@@ -273,6 +312,62 @@ export function ArchitectureSpecView({
                     value={noteQuery}
                     onChange={(e) => setNoteQuery(e.target.value)}
                     className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              )}
+
+              {(selectedTool === 'read_note' ||
+                selectedTool === 'get_doc_context' ||
+                selectedTool === 'write_note') && (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="mcp-md-path"
+                    className="text-xs font-medium text-slate-600 dark:text-slate-400"
+                  >
+                    知识库相对路径 (mdRelPath)
+                  </label>
+                  {selectedTool === 'write_note' ? (
+                    <input
+                      id="mcp-md-path"
+                      type="text"
+                      value={mdRelPath}
+                      onChange={(e) => setMdRelPath(e.target.value)}
+                      placeholder="例如：主题/AI巡检补充.md 或 交接.md"
+                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+                    />
+                  ) : (
+                    <select
+                      id="mcp-md-path"
+                      value={mdRelPath}
+                      onChange={(e) => setMdRelPath(e.target.value)}
+                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
+                    >
+                      {state.notes
+                        .filter((n) => n.projectId === state.activeProjectId)
+                        .map((n) => (
+                          <option key={n.id} value={n.mdRelPath}>
+                            {n.mdRelPath} — {n.title}
+                          </option>
+                        ))}
+                    </select>
+                  )}
+                </div>
+              )}
+
+              {selectedTool === 'write_note' && (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="mcp-note-content"
+                    className="text-xs font-medium text-slate-600 dark:text-slate-400"
+                  >
+                    Markdown 写入正文（含 YAML bind_files）
+                  </label>
+                  <textarea
+                    id="mcp-note-content"
+                    rows={4}
+                    value={noteContent}
+                    onChange={(e) => setNoteContent(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100"
                   />
                 </div>
               )}

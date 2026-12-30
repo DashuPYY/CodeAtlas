@@ -1,17 +1,24 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
+  ClipboardCheck,
   Compass,
   Flame,
+  FolderArchive,
+  FolderOpen,
   GitCommitHorizontal,
+  LayoutGrid,
   Link2,
   Maximize2,
   Menu,
   PanelRight,
   Plus,
+  Search,
   StickyNote,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -22,6 +29,14 @@ import type {
   WorkspaceState,
 } from '../core/models';
 
+export interface ActiveDocScope {
+  noteId: string;
+  notePath: string;
+  noteTitle: string;
+  nodeIds: string[];
+  filePaths: string[];
+}
+
 interface MindMapCanvasProps {
   state: WorkspaceState;
   selectedNodeId: string | null;
@@ -30,6 +45,10 @@ interface MindMapCanvasProps {
   heatmapMode: boolean;
   inspectorOpen: boolean;
   radialMenuOpen: boolean;
+  docScope: ActiveDocScope | null;
+  collapsedClusterIds: number[];
+  canvasSearchOpen: boolean;
+  checklistIssueCount: number;
   onSelectNode: (nodeId: string) => void;
   onChangeZoomLevel: (level: SemanticZoomLevel) => void;
   onToggleHeatmap: () => void;
@@ -37,6 +56,13 @@ interface MindMapCanvasProps {
   onToggleRadialMenu: (open?: boolean) => void;
   onMoveNode: (nodeId: string, posX: number, posY: number) => void;
   onToggleCollapseNode: (nodeId: string) => void;
+  onToggleCollapseCluster: (clusterId: number) => void;
+  onCollapseAllClusters: () => void;
+  onExpandAllClusters: () => void;
+  onAutoLayout: () => void;
+  onToggleCanvasSearch: (open?: boolean) => void;
+  onClearDocScope: () => void;
+  onOpenReleaseChecklist: () => void;
   onAddStickyNote: (nearNodeId?: string) => void;
   onCreateCustomLink: (srcNodeId: string, dstNodeId: string, label: string) => void;
   onSimulateCodeChange: () => void;
@@ -46,6 +72,8 @@ interface MindMapCanvasProps {
 
 const NODE_WIDTH = 228;
 const NODE_HEIGHT = 112;
+const GROUP_WIDTH = 248;
+const GROUP_HEIGHT = 114;
 
 export function MindMapCanvas({
   state,
@@ -55,6 +83,10 @@ export function MindMapCanvas({
   heatmapMode,
   inspectorOpen,
   radialMenuOpen,
+  docScope,
+  collapsedClusterIds,
+  canvasSearchOpen,
+  checklistIssueCount,
   onSelectNode,
   onChangeZoomLevel,
   onToggleHeatmap,
@@ -62,15 +94,24 @@ export function MindMapCanvas({
   onToggleRadialMenu,
   onMoveNode,
   onToggleCollapseNode,
+  onToggleCollapseCluster,
+  onCollapseAllClusters,
+  onExpandAllClusters,
+  onAutoLayout,
+  onToggleCanvasSearch,
+  onClearDocScope,
+  onOpenReleaseChecklist,
   onAddStickyNote,
   onCreateCustomLink,
   onSimulateCodeChange,
   onCreateNoteForNode,
   onOpenMobileSidebar,
 }: MindMapCanvasProps) {
-  const [scale, setScale] = useState(0.76);
-  const [pan, setPan] = useState({ x: 16, y: 24 });
+  const [scale, setScale] = useState(0.68);
+  const [pan, setPan] = useState({ x: 14, y: 18 });
   const [connectingFromId, setConnectingFromId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchIndex, setSearchIndex] = useState(0);
   const [draggingNode, setDraggingNode] = useState<{
     id: string;
     startClientX: number;
@@ -85,6 +126,7 @@ export function MindMapCanvas({
     origPanY: number;
   } | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const projectId = state.activeProjectId;
   const projectClusters = state.clusters.filter((c) => c.projectId === projectId);
@@ -92,23 +134,129 @@ export function MindMapCanvas({
   const projectFiles = state.sourceFiles.filter((f) => f.projectId === projectId);
   const symbolMap = new Map(projectSymbols.map((s) => [s.id, s]));
   const fileMap = new Map(projectFiles.map((f) => [f.id, f]));
+  const clusterMap = new Map(projectClusters.map((c) => [c.id, c]));
 
   const allProjectNodes = state.canvasNodes.filter((n) => n.projectId === projectId);
-  const visibleNodes =
+  const topicFilteredNodes =
     activeTopic === 'ALL'
       ? allProjectNodes
       : allProjectNodes.filter(
           (n) => n.topicGroup === activeTopic || n.nodeType !== 'symbol'
         );
 
+  const collapsedSet = useMemo(() => new Set(collapsedClusterIds), [collapsedClusterIds]);
+
+  // Build collapsed cluster proxy cards & visible uncollapsed nodes
+  const collapsedGroups = useMemo(() => {
+    const groups: Array<{
+      clusterId: number;
+      name: string;
+      colorHex: string;
+      memberNodes: CanvasNode[];
+      posX: number;
+      posY: number;
+      driftedCount: number;
+      godCount: number;
+    }> = [];
+
+    for (const cid of collapsedClusterIds) {
+      const members = topicFilteredNodes.filter(
+        (n) => n.nodeType === 'symbol' && n.clusterId === cid
+      );
+      if (members.length === 0) continue;
+      const avgX = Math.round(
+        members.reduce((acc, m) => acc + m.posX, 0) / members.length
+      );
+      const avgY = Math.round(
+        members.reduce((acc, m) => acc + m.posY, 0) / members.length
+      );
+      let driftedCount = 0;
+      let godCount = 0;
+      for (const m of members) {
+        if (getDriftedAnchorForSymbol(m.targetSymbolId, state.noteAnchors)) {
+          driftedCount += 1;
+        }
+        const sym = m.targetSymbolId ? symbolMap.get(m.targetSymbolId) : undefined;
+        if (sym && sym.inDegree + sym.outDegree >= 5) godCount += 1;
+      }
+      const cluster = clusterMap.get(cid);
+      groups.push({
+        clusterId: cid,
+        name: cluster?.name || `子系统集群 #${cid}`,
+        colorHex: cluster?.colorHex || '#2563EB',
+        memberNodes: members,
+        posX: avgX,
+        posY: avgY,
+        driftedCount,
+        godCount,
+      });
+    }
+    return groups;
+  }, [collapsedClusterIds, topicFilteredNodes, state.noteAnchors, symbolMap, clusterMap]);
+
+  const groupByClusterId = new Map(collapsedGroups.map((g) => [g.clusterId, g]));
+
+  const visibleNodes = topicFilteredNodes.filter(
+    (n) => !(n.nodeType === 'symbol' && collapsedSet.has(n.clusterId))
+  );
+
   const visibleNodeMap = new Map(visibleNodes.map((n) => [n.id, n]));
   const symbolIdToNode = new Map<string, CanvasNode>();
-  for (const n of visibleNodes) {
+  for (const n of topicFilteredNodes) {
     if (n.targetSymbolId) symbolIdToNode.set(n.targetSymbolId, n);
   }
 
   const projectEdges = state.symbolEdges.filter((e) => e.projectId === projectId);
   const projectLinks = state.canvasLinks.filter((l) => l.projectId === projectId);
+
+  // Canvas Ctrl+F search matches (searches ALL topicFilteredNodes including collapsed ones)
+  const searchMatches = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return topicFilteredNodes.filter((n) => {
+      const sym = n.targetSymbolId ? symbolMap.get(n.targetSymbolId) : undefined;
+      const file = n.targetFileId ? fileMap.get(n.targetFileId) : undefined;
+      return (
+        n.title.toLowerCase().includes(q) ||
+        (n.subtitle && n.subtitle.toLowerCase().includes(q)) ||
+        (sym && sym.qualifiedName.toLowerCase().includes(q)) ||
+        (file && file.relPath.toLowerCase().includes(q))
+      );
+    });
+  }, [searchQuery, topicFilteredNodes, symbolMap, fileMap]);
+
+  const searchMatchIdSet = useMemo(
+    () => new Set(searchMatches.map((m) => m.id)),
+    [searchMatches]
+  );
+
+  useEffect(() => {
+    if (canvasSearchOpen) {
+      window.setTimeout(() => searchInputRef.current?.focus(), 20);
+    }
+  }, [canvasSearchOpen]);
+
+  const focusNodeOnCanvas = (node: CanvasNode) => {
+    if (node.nodeType === 'symbol' && collapsedSet.has(node.clusterId)) {
+      onToggleCollapseCluster(node.clusterId);
+    }
+    onSelectNode(node.id);
+    const cw = canvasRef.current?.clientWidth || 720;
+    const ch = canvasRef.current?.clientHeight || 560;
+    const targetScale = Math.max(scale, 0.8);
+    setScale(targetScale);
+    setPan({
+      x: Math.round(cw / 2 - (node.posX + NODE_WIDTH / 2) * targetScale),
+      y: Math.round(ch / 2 - (node.posY + NODE_HEIGHT / 2) * targetScale),
+    });
+  };
+
+  const stepSearch = (delta: number) => {
+    if (searchMatches.length === 0) return;
+    const nextIdx = (searchIndex + delta + searchMatches.length) % searchMatches.length;
+    setSearchIndex(nextIdx);
+    focusNodeOnCanvas(searchMatches[nextIdx]);
+  };
 
   // Global mouse move/up handlers for smooth dragging and panning
   useEffect(() => {
@@ -149,8 +297,11 @@ export function MindMapCanvas({
     const containerH = canvasRef.current?.clientHeight || 640;
     const items =
       zoomLevel === 'architecture'
-        ? projectClusters.map((c) => ({ x: c.posX, y: c.posY, w: 250, h: 160 }))
-        : visibleNodes.map((n) => ({ x: n.posX, y: n.posY, w: NODE_WIDTH, h: 170 }));
+        ? projectClusters.map((c) => ({ x: c.posX, y: c.posY, w: 260, h: 160 }))
+        : [
+            ...visibleNodes.map((n) => ({ x: n.posX, y: n.posY, w: NODE_WIDTH, h: 160 })),
+            ...collapsedGroups.map((g) => ({ x: g.posX, y: g.posY, w: GROUP_WIDTH, h: GROUP_HEIGHT })),
+          ];
     if (items.length === 0) {
       setScale(0.8);
       setPan({ x: 16, y: 24 });
@@ -168,7 +319,7 @@ export function MindMapCanvas({
     setScale(nextScale);
     setPan({
       x: Math.round((containerW - (maxX - minX) * nextScale) / 2 - minX * nextScale),
-      y: Math.max(16, Math.round((containerH - (maxY - minY) * nextScale) / 2 - minY * nextScale)),
+      y: Math.max(20, Math.round((containerH - (maxY - minY) * nextScale) / 2 - minY * nextScale)),
     });
   };
 
@@ -198,7 +349,59 @@ export function MindMapCanvas({
 
   const selectedNode = visibleNodes.find((n) => n.id === selectedNodeId) || visibleNodes[0];
 
-  // Build renderable edges for SVG layer
+  // Upstream/downstream impact highlight set for selected symbol
+  const impactHighlightSet = useMemo(() => {
+    const related = new Set<string>();
+    if (!selectedNode?.targetSymbolId) return related;
+    related.add(selectedNode.targetSymbolId);
+    for (const e of projectEdges) {
+      if (e.srcSymbolId === selectedNode.targetSymbolId) related.add(e.dstSymbolId);
+      if (e.dstSymbolId === selectedNode.targetSymbolId) related.add(e.srcSymbolId);
+    }
+    return related;
+  }, [selectedNode, projectEdges]);
+
+  const docScopeNodeSet = useMemo(
+    () => new Set(docScope?.nodeIds || []),
+    [docScope]
+  );
+
+  // Compute Doc-Scope dashed bounding rectangle when docScope is active
+  const docScopeRect = useMemo(() => {
+    if (!docScope || docScope.nodeIds.length === 0 || zoomLevel === 'architecture') return null;
+    const scopedNodes = visibleNodes.filter((n) => docScopeNodeSet.has(n.id));
+    if (scopedNodes.length === 0) return null;
+    const minX = Math.min(...scopedNodes.map((n) => n.posX)) - 22;
+    const minY = Math.min(...scopedNodes.map((n) => n.posY)) - 34;
+    const maxX = Math.max(...scopedNodes.map((n) => n.posX + NODE_WIDTH)) + 22;
+    const maxY = Math.max(...scopedNodes.map((n) => n.posY + NODE_HEIGHT + 44)) + 18;
+    return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+  }, [docScope, docScopeNodeSet, visibleNodes, zoomLevel]);
+
+  // Helper to resolve effective anchor box for a node (or its collapsed cluster proxy)
+  const resolveEndpointBox = (node: CanvasNode) => {
+    if (node.nodeType === 'symbol' && collapsedSet.has(node.clusterId)) {
+      const grp = groupByClusterId.get(node.clusterId);
+      if (grp) {
+        return {
+          key: `group-${grp.clusterId}`,
+          x: grp.posX,
+          y: grp.posY,
+          w: GROUP_WIDTH,
+          h: GROUP_HEIGHT,
+        };
+      }
+    }
+    return {
+      key: node.id,
+      x: node.posX,
+      y: node.posY,
+      w: NODE_WIDTH,
+      h: NODE_HEIGHT,
+    };
+  };
+
+  // Build renderable edges for SVG layer (with auto-rerouting across collapsed cluster groups!)
   const renderedEdges: Array<{
     id: string;
     x1: number;
@@ -209,6 +412,8 @@ export function MindMapCanvas({
     isDashed: boolean;
     stroke: string;
     isTemporal: boolean;
+    isHighlighted: boolean;
+    isDimmed: boolean;
   }> = [];
 
   if (zoomLevel === 'architecture') {
@@ -225,24 +430,43 @@ export function MindMapCanvas({
         isDashed: false,
         stroke: '#64748B',
         isTemporal: false,
+        isHighlighted: false,
+        isDimmed: false,
       });
     }
   } else {
+    const dedupeCollapsedEdges = new Set<string>();
     for (const edge of projectEdges) {
       if (edge.edgeKind === 'TEMPORAL_COUPLE' && !heatmapMode) continue;
       const srcNode = symbolIdToNode.get(edge.srcSymbolId);
       const dstNode = symbolIdToNode.get(edge.dstSymbolId);
       if (!srcNode || !dstNode) continue;
-      const x1 = srcNode.posX + NODE_WIDTH;
-      const y1 = srcNode.posY + NODE_HEIGHT / 2;
-      const x2 = dstNode.posX;
-      const y2 = dstNode.posY + NODE_HEIGHT / 2;
+
+      const srcBox = resolveEndpointBox(srcNode);
+      const dstBox = resolveEndpointBox(dstNode);
+      if (srcBox.key === dstBox.key) continue; // Internal edge hidden inside collapsed cluster
+
+      const pairKey = `${srcBox.key}->${dstBox.key}:${edge.edgeKind}`;
+      if (srcBox.key.startsWith('group-') || dstBox.key.startsWith('group-')) {
+        if (dedupeCollapsedEdges.has(pairKey)) continue;
+        dedupeCollapsedEdges.add(pairKey);
+      }
+
+      const x1 = srcBox.x > dstBox.x ? srcBox.x : srcBox.x + srcBox.w;
+      const y1 = srcBox.y + srcBox.h / 2;
+      const x2 = srcBox.x > dstBox.x ? dstBox.x + dstBox.w : dstBox.x;
+      const y2 = dstBox.y + dstBox.h / 2;
       const isTemporal = edge.edgeKind === 'TEMPORAL_COUPLE';
+      const touchesSelected =
+        Boolean(selectedNode?.targetSymbolId) &&
+        (edge.srcSymbolId === selectedNode?.targetSymbolId ||
+          edge.dstSymbolId === selectedNode?.targetSymbolId);
+
       renderedEdges.push({
         id: edge.id,
-        x1: srcNode.posX > dstNode.posX ? srcNode.posX : x1,
+        x1,
         y1,
-        x2: srcNode.posX > dstNode.posX ? dstNode.posX + NODE_WIDTH : x2,
+        x2,
         y2,
         label: edge.label,
         isDashed: edge.confidence === 'INFERRED' || isTemporal,
@@ -254,6 +478,8 @@ export function MindMapCanvas({
           ? '#2563EB'
           : '#64748B',
         isTemporal,
+        isHighlighted: touchesSelected,
+        isDimmed: Boolean(docScope && docScope.nodeIds.length > 0 && !(docScopeNodeSet.has(srcNode.id) && docScopeNodeSet.has(dstNode.id))),
       });
     }
 
@@ -271,18 +497,22 @@ export function MindMapCanvas({
         isDashed: link.isDashed,
         stroke: link.colorHex || '#64748B',
         isTemporal: false,
+        isHighlighted: false,
+        isDimmed: false,
       });
     }
   }
+
+  const hasCollapsedClusters = collapsedClusterIds.length > 0;
 
   return (
     <section
       aria-label="空间代码导图工作区"
       className="flex-1 min-w-0 flex flex-col h-full bg-slate-50 dark:bg-slate-950 relative overflow-hidden"
     >
-      {/* Workspace Toolbar — Single crisp row on desktop */}
-      <div className="px-3 py-2 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 z-10 overflow-x-auto">
-        <div className="flex items-center gap-1.5 shrink-0">
+      {/* Workspace Toolbar — Cleanly wrapping without horizontal clipping */}
+      <div className="px-3 py-2 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-1.5 z-10">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={onOpenMobileSidebar}
@@ -311,19 +541,14 @@ export function MindMapCanvas({
                 onClick={() => {
                   onChangeZoomLevel(lvl.id);
                   if (lvl.id === 'architecture') {
-                    setScale(0.7);
-                    setPan({ x: 16, y: 40 });
-                  }
-                  if (lvl.id === 'module') {
-                    setScale(0.76);
-                    setPan({ x: 16, y: 24 });
-                  }
-                  if (lvl.id === 'symbol') {
-                    setScale(0.76);
-                    setPan({ x: 16, y: 24 });
+                    setScale(0.68);
+                    setPan({ x: 16, y: 36 });
+                  } else {
+                    setScale(0.68);
+                    setPan({ x: 14, y: 18 });
                   }
                 }}
-                className={`px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                   zoomLevel === lvl.id
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -334,12 +559,46 @@ export function MindMapCanvas({
             ))}
           </div>
 
+          {/* Auto Layout */}
+          <button
+            type="button"
+            onClick={onAutoLayout}
+            title="按集群分层拓扑自动整理节点位置 (Ctrl+Shift+L)"
+            className="px-2 py-1 text-[11px] font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <LayoutGrid className="w-3.5 h-3.5" />
+            整理布局
+          </button>
+
+          {/* Collapse / Expand Clusters */}
+          <button
+            type="button"
+            onClick={hasCollapsedClusters ? onExpandAllClusters : onCollapseAllClusters}
+            className={`px-2 py-1 text-[11px] font-medium rounded-lg border transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+              hasCollapsedClusters
+                ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-300 dark:border-blue-700 text-blue-700 dark:text-blue-300'
+                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            {hasCollapsedClusters ? (
+              <>
+                <FolderOpen className="w-3.5 h-3.5" />
+                全部展开
+              </>
+            ) : (
+              <>
+                <FolderArchive className="w-3.5 h-3.5" />
+                按集群折叠
+              </>
+            )}
+          </button>
+
           {/* Heatmap Mode Toggle */}
           <button
             type="button"
             onClick={onToggleHeatmap}
             aria-pressed={heatmapMode}
-            className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`px-2 py-1 text-[11px] font-medium rounded-lg border transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
               heatmapMode
                 ? 'bg-red-50 dark:bg-red-950/50 border-red-300 dark:border-red-800 text-red-700 dark:text-red-300'
                 : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -353,7 +612,7 @@ export function MindMapCanvas({
           <button
             type="button"
             onClick={onSimulateCodeChange}
-            className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-2 py-1 text-[11px] font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <GitCommitHorizontal className="w-3.5 h-3.5" />
             模拟变更
@@ -361,37 +620,69 @@ export function MindMapCanvas({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {/* Canvas Ctrl+F Search Trigger */}
+          <button
+            type="button"
+            onClick={() => onToggleCanvasSearch()}
+            aria-pressed={canvasSearchOpen}
+            title="画布内快捷定位 (Ctrl+F)"
+            className={`px-2 py-1 text-[11px] font-medium rounded-lg border transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+              canvasSearchOpen
+                ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-300 dark:border-blue-700 text-blue-700 dark:text-blue-300'
+                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Search className="w-3.5 h-3.5" />
+            定位
+          </button>
+
+          {/* Pre-release Checklist Button */}
+          <button
+            type="button"
+            onClick={onOpenReleaseChecklist}
+            title="发布 / 交接前自动巡检清单 (Ctrl+Shift+C)"
+            className="px-2 py-1 text-[11px] font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
+          >
+            <ClipboardCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+            发布巡检
+            {checklistIssueCount > 0 && (
+              <span className="text-amber-600 dark:text-amber-400 font-mono">
+                ({checklistIssueCount})
+              </span>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => onToggleRadialMenu()}
             aria-pressed={radialMenuOpen}
-            className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`px-2 py-1 text-[11px] font-medium rounded-lg border transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
               radialMenuOpen
                 ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-300 dark:border-blue-700 text-blue-700 dark:text-blue-300'
                 : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
             }`}
           >
             <Compass className="w-3.5 h-3.5" />
-            圆盘 (A)
+            圆盘
           </button>
 
-          <div className="hidden xl:flex items-center border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 overflow-hidden shrink-0">
+          <div className="hidden 2xl:flex items-center border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 overflow-hidden shrink-0">
             <button
               type="button"
               onClick={() => handleZoom(-0.1)}
               aria-label="缩小画布"
-              className="p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              className="p-1 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
-            <span className="px-1.5 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
+            <span className="px-1.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
               {Math.round(scale * 100)}%
             </span>
             <button
               type="button"
               onClick={() => handleZoom(0.1)}
               aria-label="放大画布"
-              className="p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              className="p-1 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
@@ -399,7 +690,7 @@ export function MindMapCanvas({
               type="button"
               onClick={handleFitView}
               aria-label="适应画布视角"
-              className="p-1.5 border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              className="p-1 border-l border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
               <Maximize2 className="w-3.5 h-3.5" />
             </button>
@@ -409,10 +700,10 @@ export function MindMapCanvas({
             type="button"
             onClick={onToggleInspector}
             aria-pressed={inspectorOpen}
-            className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-2 py-1 text-[11px] font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <PanelRight className="w-3.5 h-3.5" />
-            预览
+            检查器
           </button>
         </div>
       </div>
@@ -427,6 +718,28 @@ export function MindMapCanvas({
             className="font-medium underline cursor-pointer"
           >
             取消连线
+          </button>
+        </div>
+      )}
+
+      {/* Doc-Scope Active Banner */}
+      {docScope && (
+        <div className="px-4 py-1.5 bg-blue-50/80 dark:bg-blue-950/40 border-b border-blue-200/80 dark:border-blue-900 flex items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 min-w-0 text-blue-900 dark:text-blue-200">
+            <span className="font-semibold shrink-0">文档范围圈定</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono truncate">{docScope.notePath}</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums shrink-0">
+              {docScope.nodeIds.length} 符号节点 / {docScope.filePaths.length} 文件
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClearDocScope}
+            className="text-blue-700 dark:text-blue-300 hover:underline font-medium shrink-0 cursor-pointer"
+          >
+            取消圈定
           </button>
         </div>
       )}
@@ -448,6 +761,83 @@ export function MindMapCanvas({
         }}
         className="flex-1 relative overflow-hidden canvas-grid cursor-grab active:cursor-grabbing select-none"
       >
+        {/* Floating Ctrl+F Canvas Search Bar */}
+        {canvasSearchOpen && (
+          <div
+            role="search"
+            aria-label="画布内快捷定位"
+            className="absolute top-3 right-4 z-30 flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg w-[340px] max-w-[calc(100%-2rem)]"
+          >
+            <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSearchQuery(next);
+                setSearchIndex(0);
+                if (next.trim()) {
+                  const q = next.trim().toLowerCase();
+                  const first = topicFilteredNodes.find((n) => {
+                    const sym = n.targetSymbolId ? symbolMap.get(n.targetSymbolId) : undefined;
+                    return (
+                      n.title.toLowerCase().includes(q) ||
+                      (n.subtitle && n.subtitle.toLowerCase().includes(q)) ||
+                      (sym && sym.qualifiedName.toLowerCase().includes(q))
+                    );
+                  });
+                  if (first) focusNodeOnCanvas(first);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  stepSearch(e.shiftKey ? -1 : 1);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  onToggleCanvasSearch(false);
+                }
+              }}
+              placeholder="定位画布符号或文件 (Enter 下一个)..."
+              aria-label="画布内搜索关键词"
+              className="flex-1 min-w-0 bg-transparent text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+            />
+            <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+              {searchMatches.length > 0 ? `${searchIndex + 1}/${searchMatches.length}` : '0/0'}
+            </span>
+            <button
+              type="button"
+              onClick={() => stepSearch(-1)}
+              disabled={searchMatches.length === 0}
+              aria-label="上一个匹配节点"
+              className="p-1 rounded text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 disabled:opacity-35 cursor-pointer"
+            >
+              <ChevronUp className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => stepSearch(1)}
+              disabled={searchMatches.length === 0}
+              aria-label="下一个匹配节点"
+              className="p-1 rounded text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 disabled:opacity-35 cursor-pointer"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                onToggleCanvasSearch(false);
+              }}
+              aria-label="关闭画布搜索条"
+              className="p-1 rounded text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         <div
           style={{
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale})`,
@@ -455,54 +845,40 @@ export function MindMapCanvas({
           }}
           className="absolute inset-0 transition-transform duration-75"
         >
+          {/* Doc-Scope Dashed Bounding Box */}
+          {docScopeRect && docScope && (
+            <div
+              data-testid="doc-scope-box"
+              style={{
+                left: docScopeRect.x,
+                top: docScopeRect.y,
+                width: docScopeRect.w,
+                height: docScopeRect.h,
+              }}
+              className="absolute rounded-2xl border-2 border-dashed border-blue-500/75 dark:border-blue-400/75 bg-blue-500/[0.04] dark:bg-blue-400/[0.06] pointer-events-none"
+            >
+              <div className="px-3 py-1 text-[11px] font-medium text-blue-700 dark:text-blue-300 font-mono">
+                文档代码范围 · {docScope.notePath}
+              </div>
+            </div>
+          )}
+
           {/* Bundled Bezier SVG Edges */}
           <svg
             aria-hidden="true"
             className="absolute top-0 left-0 w-[1600px] h-[1000px] pointer-events-none overflow-visible"
           >
             <defs>
-              <marker
-                id="arrow-blue"
-                viewBox="0 0 10 10"
-                refX="9"
-                refY="5"
-                markerWidth="6"
-                markerHeight="6"
-                orient="auto-start-reverse"
-              >
+              <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563EB" />
               </marker>
-              <marker
-                id="arrow-slate"
-                viewBox="0 0 10 10"
-                refX="9"
-                refY="5"
-                markerWidth="6"
-                markerHeight="6"
-                orient="auto-start-reverse"
-              >
+              <marker id="arrow-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748B" />
               </marker>
-              <marker
-                id="arrow-red"
-                viewBox="0 0 10 10"
-                refX="9"
-                refY="5"
-                markerWidth="6"
-                markerHeight="6"
-                orient="auto-start-reverse"
-              >
+              <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M 0 1 L 10 5 L 0 9 z" fill="#DC2626" />
               </marker>
-              <marker
-                id="arrow-teal"
-                viewBox="0 0 10 10"
-                refX="9"
-                refY="5"
-                markerWidth="6"
-                markerHeight="6"
-                orient="auto-start-reverse"
-              >
+              <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M 0 1 L 10 5 L 0 9 z" fill="#0F766E" />
               </marker>
             </defs>
@@ -524,14 +900,14 @@ export function MindMapCanvas({
                   : 'url(#arrow-slate)';
 
               return (
-                <g key={edge.id}>
+                <g key={edge.id} opacity={edge.isDimmed ? 0.25 : 1}>
                   <path
                     d={d}
                     fill="none"
                     stroke={edge.stroke}
-                    strokeWidth={edge.isTemporal ? 2 : 1.75}
+                    strokeWidth={edge.isHighlighted ? 2.6 : edge.isTemporal ? 2 : 1.75}
                     strokeDasharray={edge.isDashed ? '6 5' : undefined}
-                    strokeOpacity={0.78}
+                    strokeOpacity={edge.isHighlighted ? 0.96 : 0.72}
                     markerEnd={marker}
                   />
                   <text
@@ -603,151 +979,236 @@ export function MindMapCanvas({
               );
             })
           ) : (
-            /* Module & Symbol Tier: Interactive Draggable MindNodeItems */
-            visibleNodes.map((node) => {
-              const symbol = node.targetSymbolId
-                ? symbolMap.get(node.targetSymbolId)
-                : undefined;
-              const file = node.targetFileId
-                ? fileMap.get(node.targetFileId)
-                : undefined;
-              const driftedAnchor = getDriftedAnchorForSymbol(
-                node.targetSymbolId,
-                state.noteAnchors
-              );
-              const isSelected = selectedNode?.id === node.id;
-              const isGodNode = symbol
-                ? symbol.inDegree + symbol.outDegree >= 5
-                : false;
-              const highChurn = heatmapMode && file && file.commitChurn >= 28;
-
-              return (
+            <>
+              {/* Collapsed Cluster Stacked Proxy Cards */}
+              {collapsedGroups.map((group) => (
                 <div
-                  key={node.id}
-                  data-testid={`canvas-node-${node.id}`}
-                  style={{ left: node.posX, top: node.posY, width: NODE_WIDTH }}
-                  onMouseDown={(e) => {
-                    e.stopPropagation();
-                    setDraggingNode({
-                      id: node.id,
-                      startClientX: e.clientX,
-                      startClientY: e.clientY,
-                      origX: node.posX,
-                      origY: node.posY,
-                    });
-                  }}
-                  className={`absolute rounded-xl border transition-shadow select-none ${
-                    isSelected
-                      ? 'border-blue-600 dark:border-blue-400 ring-2 ring-blue-600/20 bg-white dark:bg-slate-900 shadow-sm z-10'
-                      : highChurn
-                      ? 'border-red-400 dark:border-red-600 bg-red-50/40 dark:bg-red-950/30'
-                      : driftedAnchor
-                      ? 'border-amber-400 dark:border-amber-500 bg-white dark:bg-slate-900'
-                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-600'
-                  }`}
+                  key={`collapsed-cluster-${group.clusterId}`}
+                  data-testid={`collapsed-cluster-${group.clusterId}`}
+                  style={{ left: group.posX, top: group.posY, width: GROUP_WIDTH }}
+                  onDoubleClick={() => onToggleCollapseCluster(group.clusterId)}
+                  className="absolute z-10 cursor-pointer"
                 >
-                  <div className="p-3.5 space-y-2">
+                  {/* Stacked back card visual */}
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 translate-x-1.5 translate-y-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80"
+                  />
+                  <div
+                    className={`relative rounded-xl border p-4 bg-white dark:bg-slate-900 shadow-xs space-y-2 ${
+                      group.driftedCount > 0
+                        ? 'border-amber-400 dark:border-amber-500'
+                        : 'border-blue-300 dark:border-blue-700'
+                    }`}
+                  >
                     <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {group.name}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
+                          已折叠 {group.memberNodes.length} 个节点
+                          {group.godCount > 0 ? ` · ${group.godCount} 枢纽` : ''}
+                        </div>
+                      </div>
                       <button
                         type="button"
-                        onClick={() => handleNodeClick(node)}
-                        className="text-left flex-1 min-w-0 cursor-pointer"
+                        onClick={() => onToggleCollapseCluster(group.clusterId)}
+                        aria-label={`展开集群 ${group.name}`}
+                        className="px-2 py-1 text-[11px] font-semibold rounded-md bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900 cursor-pointer shrink-0"
                       >
-                        <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate font-mono">
-                          {node.title}
-                        </div>
-                        {node.subtitle && (
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 font-mono">
-                            {node.subtitle}
-                          </div>
-                        )}
+                        + 展开
                       </button>
-
-                      {symbol && symbol.members && symbol.members.length > 0 && zoomLevel === 'symbol' && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onToggleCollapseNode(node.id);
-                          }}
-                          aria-label={
-                            node.isCollapsed
-                              ? `展开 ${node.title} 成员`
-                              : `折叠 ${node.title} 成员`
-                          }
-                          aria-expanded={!node.isCollapsed}
-                          className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded cursor-pointer shrink-0"
-                        >
-                          {node.isCollapsed ? (
-                            <ChevronRight className="w-3.5 h-3.5" />
-                          ) : (
-                            <ChevronDown className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                      )}
                     </div>
-
-                    {/* Metadata line — zero-pill typography */}
-                    <div className="flex items-center flex-wrap gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
-                      {symbol && (
-                        <span className="font-mono tabular-nums">
-                          #{symbol.bodyHash}
+                    <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 pt-1.5 border-t border-slate-100 dark:border-slate-800">
+                      <span className="truncate font-mono">
+                        {group.memberNodes.map((m) => m.title.split('::').pop()).join(', ')}
+                      </span>
+                      {group.driftedCount > 0 && (
+                        <span className="text-amber-600 dark:text-amber-400 font-medium shrink-0 ml-2">
+                          {group.driftedCount} 过期
                         </span>
                       )}
-                      {isGodNode && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="text-blue-600 dark:text-blue-400 font-medium">
-                            枢纽类
-                          </span>
-                        </>
-                      )}
-                      {file && heatmapMode && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="text-red-600 dark:text-red-400 font-mono tabular-nums font-medium">
-                            90天提交 {file.commitChurn}
-                          </span>
-                        </>
-                      )}
-                      {driftedAnchor && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-medium">
-                            <AlertTriangle className="w-3 h-3" />
-                            文档过期
-                          </span>
-                        </>
-                      )}
                     </div>
-
-                    {/* Review card or sticky note text */}
-                    {node.stickyNote && (
-                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed pt-1.5 border-t border-slate-100 dark:border-slate-800 line-clamp-3">
-                        {node.stickyNote}
-                      </p>
-                    )}
-
-                    {/* Symbol members when expanded in Symbol tier */}
-                    {zoomLevel === 'symbol' &&
-                      symbol?.members &&
-                      symbol.members.length > 0 &&
-                      !node.isCollapsed && (
-                        <ul className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1">
-                          {symbol.members.map((m) => (
-                            <li
-                              key={m}
-                              className="text-[11px] font-mono text-slate-600 dark:text-slate-400 truncate"
-                            >
-                              {m}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
                   </div>
                 </div>
-              );
-            })
+              ))}
+
+              {/* Visible Draggable MindNodeItems */}
+              {visibleNodes.map((node) => {
+                const symbol = node.targetSymbolId
+                  ? symbolMap.get(node.targetSymbolId)
+                  : undefined;
+                const file = node.targetFileId
+                  ? fileMap.get(node.targetFileId)
+                  : undefined;
+                const driftedAnchor = getDriftedAnchorForSymbol(
+                  node.targetSymbolId,
+                  state.noteAnchors
+                );
+                const isSelected = selectedNode?.id === node.id;
+                const isGodNode = symbol
+                  ? symbol.inDegree + symbol.outDegree >= 5
+                  : false;
+                const highChurn = heatmapMode && file && file.commitChurn >= 28;
+                const inDocScope = docScope ? docScopeNodeSet.has(node.id) : false;
+                const dimmedByDocScope = Boolean(docScope && docScope.nodeIds.length > 0 && !inDocScope);
+                const isSearchHit = searchMatchIdSet.has(node.id);
+                const isImpactRelated =
+                  Boolean(symbol && impactHighlightSet.has(symbol.id)) && !isSelected;
+
+                return (
+                  <div
+                    key={node.id}
+                    data-testid={`canvas-node-${node.id}`}
+                    style={{ left: node.posX, top: node.posY, width: NODE_WIDTH }}
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      setDraggingNode({
+                        id: node.id,
+                        startClientX: e.clientX,
+                        startClientY: e.clientY,
+                        origX: node.posX,
+                        origY: node.posY,
+                      });
+                    }}
+                    className={`absolute rounded-xl border transition-all select-none ${
+                      dimmedByDocScope ? 'opacity-35' : 'opacity-100'
+                    } ${
+                      isSearchHit
+                        ? 'border-blue-600 dark:border-blue-400 ring-2 ring-blue-500/35 bg-white dark:bg-slate-900 shadow-md z-20'
+                        : isSelected
+                        ? 'border-blue-600 dark:border-blue-400 ring-2 ring-blue-600/20 bg-white dark:bg-slate-900 shadow-sm z-10'
+                        : inDocScope
+                        ? 'border-blue-500 dark:border-blue-400 bg-white dark:bg-slate-900 shadow-xs z-10'
+                        : highChurn
+                        ? 'border-red-400 dark:border-red-600 bg-red-50/40 dark:bg-red-950/30'
+                        : driftedAnchor
+                        ? 'border-amber-400 dark:border-amber-500 bg-white dark:bg-slate-900'
+                        : isImpactRelated
+                        ? 'border-teal-400 dark:border-teal-500 bg-white dark:bg-slate-900'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-600'
+                    }`}
+                  >
+                    <div className="p-3.5 space-y-2">
+                      <div className="flex items-start justify-between gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleNodeClick(node)}
+                          className="text-left flex-1 min-w-0 cursor-pointer"
+                        >
+                          <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate font-mono">
+                            {node.title}
+                          </div>
+                          {node.subtitle && (
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 font-mono">
+                              {node.subtitle}
+                            </div>
+                          )}
+                        </button>
+
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          {node.nodeType === 'symbol' && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleCollapseCluster(node.clusterId);
+                              }}
+                              title="折叠所属子系统集群"
+                              aria-label={`折叠 ${node.title} 所属集群`}
+                              className="p-1 text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 rounded cursor-pointer"
+                            >
+                              <FolderArchive className="w-3 h-3" />
+                            </button>
+                          )}
+                          {symbol && symbol.members && symbol.members.length > 0 && zoomLevel === 'symbol' && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleCollapseNode(node.id);
+                              }}
+                              aria-label={
+                                node.isCollapsed
+                                  ? `展开 ${node.title} 成员`
+                                  : `折叠 ${node.title} 成员`
+                              }
+                              aria-expanded={!node.isCollapsed}
+                              className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded cursor-pointer"
+                            >
+                              {node.isCollapsed ? (
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Metadata line — zero-pill typography */}
+                      <div className="flex items-center flex-wrap gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        {symbol && (
+                          <span className="font-mono tabular-nums">
+                            #{symbol.bodyHash}
+                          </span>
+                        )}
+                        {isGodNode && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-blue-600 dark:text-blue-400 font-medium">
+                              枢纽类
+                            </span>
+                          </>
+                        )}
+                        {file && heatmapMode && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-red-600 dark:text-red-400 font-mono tabular-nums font-medium">
+                              90天提交 {file.commitChurn}
+                            </span>
+                          </>
+                        )}
+                        {driftedAnchor && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-medium">
+                              <AlertTriangle className="w-3 h-3" />
+                              文档过期
+                            </span>
+                          </>
+                        )}
+                      </div>
+
+                      {/* Review card or sticky note text */}
+                      {node.stickyNote && (
+                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed pt-1.5 border-t border-slate-100 dark:border-slate-800 line-clamp-3">
+                          {node.stickyNote}
+                        </p>
+                      )}
+
+                      {/* Symbol members when expanded in Symbol tier */}
+                      {zoomLevel === 'symbol' &&
+                        symbol?.members &&
+                        symbol.members.length > 0 &&
+                        !node.isCollapsed && (
+                          <ul className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1">
+                            {symbol.members.map((m) => (
+                              <li
+                                key={m}
+                                className="text-[11px] font-mono text-slate-600 dark:text-slate-400 truncate"
+                              >
+                                {m}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                    </div>
+                  </div>
+                );
+              })}
+            </>
           )}
 
           {/* Frameless Polar Radial Menu anchored near selected node */}
@@ -766,7 +1227,6 @@ export function MindMapCanvas({
                   星盘菜单
                 </div>
 
-                {/* Top: Add Sticky */}
                 <button
                   type="button"
                   role="menuitem"
@@ -780,7 +1240,6 @@ export function MindMapCanvas({
                   新增批注卡
                 </button>
 
-                {/* Right: Connect Link */}
                 <button
                   type="button"
                   role="menuitem"
@@ -794,7 +1253,6 @@ export function MindMapCanvas({
                   关联连线
                 </button>
 
-                {/* Bottom: Create Anchored Note */}
                 <button
                   type="button"
                   role="menuitem"
@@ -808,7 +1266,6 @@ export function MindMapCanvas({
                   锚定新笔记
                 </button>
 
-                {/* Left: Toggle Inspector */}
                 <button
                   type="button"
                   role="menuitem"
@@ -819,7 +1276,7 @@ export function MindMapCanvas({
                   className="pointer-events-auto absolute left-0 top-1/2 -translate-y-1/2 -translate-x-6 px-3 py-1.5 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-md text-xs font-medium text-slate-800 dark:text-slate-100 hover:border-blue-500 flex items-center gap-1 whitespace-nowrap cursor-pointer"
                 >
                   <PanelRight className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                  切换预览
+                  切换检查器
                 </button>
               </div>
             </div>
@@ -827,10 +1284,12 @@ export function MindMapCanvas({
         </div>
 
         {/* Quiet legend in bottom-left */}
-        <div className="absolute bottom-3 left-4 pointer-events-none flex items-center gap-4 text-[11px] text-slate-500 dark:text-slate-400 bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 rounded-lg px-3 py-1.5">
+        <div className="absolute bottom-3 left-4 pointer-events-none flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 rounded-lg px-3 py-1.5">
           <span>实线：静态硬调用</span>
           <span aria-hidden="true">·</span>
           <span>虚线：业务/AI 推导</span>
+          <span aria-hidden="true">·</span>
+          <span>Ctrl+F：画布定位</span>
           {heatmapMode && (
             <>
               <span aria-hidden="true">·</span>

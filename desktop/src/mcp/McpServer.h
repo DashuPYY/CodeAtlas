@@ -2,6 +2,7 @@
 
 #include "core/Models.h"
 #include "storage/GraphDao.h"
+#include "storage/VaultManager.h"
 
 #include <QByteArray>
 #include <QHash>
@@ -24,6 +25,7 @@ class McpServer : public QObject {
 public:
     McpServer(
         storage::GraphDao& dao,
+        storage::VaultManager& vault,
         QUndoStack& undoStack,
         std::function<void()> onCanvasMutated,
         QObject* parent = nullptr
@@ -45,9 +47,11 @@ private slots:
     void handleNewConnection();
 
 private:
+    int64_t resolveProjectId(const nlohmann::json& args) const;
     nlohmann::json invokeTool(const std::string& toolName, const nlohmann::json& args, bool& ok, int& errCode, std::string& errMsg);
 
     storage::GraphDao& dao_;
+    storage::VaultManager& vault_;
     QUndoStack& undoStack_;
     std::function<void()> onCanvasMutated_;
     QTcpServer server_;
